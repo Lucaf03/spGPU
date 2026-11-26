@@ -11,7 +11,9 @@ generic (
 	N_color : integer        := 15; --#RGB bits
 	N_pixel : integer        := 9;  --#Pixel coordinates bits
 	N_z : integer            := 4;  --#Z coordinates bits
-	N_Accelerators : integer := 6   --#Accelerators
+	N_Accelerators : integer := 6;  --#Accelerators
+	TILE_X : integer         := 320;
+	TILE_Y : integer         := 24
 );
 Port(
 	clk, rst : in std_logic;
@@ -79,7 +81,7 @@ architecture STRUCTURAL of spCORE is
 			z_i                     : in std_logic_vector(N_z-1 downto 0);
 			acc_enable_vec          : in std_logic_vector(N_Accelerators-1 downto 0);
 			acc_busy_vec            : in std_logic_vector(N_Accelerators-1 downto 0);
-			swap 					: out std_logic;
+			swap 					: in std_logic;
 			swapped                 : in std_logic;
 		    tile_index              : in std_logic_vector(3 downto 0);
 

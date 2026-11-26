@@ -40,9 +40,11 @@ port(
     instr_valid          : in std_logic;
     instr_word           : in std_logic_vector(INSTR_LENGTH-1 downto 0);
     core_halt            : in std_logic;
+    vsync_en             : in std_logic;
     instr_req            : out std_logic;
     int_pin              : out std_logic;
     vsync_pin            : out std_logic;
+    vsync_led            : out std_logic;
     fps                  : out std_logic_vector(9 downto 0);
     clk_n, clk_p : out std_logic;
     data_n, data_p : out std_logic_vector(2 downto 0)
@@ -51,11 +53,7 @@ end entity;
 
 architecture structural of spgpu is 
 
-    -- =========================================================================
-    -- COMPONENT DECLARATIONS
-    -- =========================================================================
-    
-    -- Scheduler Component for dynamic instruction dispatching (Non-SIMD)
+    -- Scheduler Component for dynamic instruction dispatching 
     component spScheduler is
     generic(
         INSTR_LENGTH   : integer := 64;
@@ -109,6 +107,7 @@ architecture structural of spgpu is
         z_w          : in std_logic_vector(N_Z-1 downto 0);
         fb_swap      : in std_logic;
         v_sync       : in std_logic;
+        vsync_en     : in std_logic;
         swapped      : out std_logic;
         tile_index   : in std_logic_vector(3 downto 0); 
         x_r, y_r     : in std_logic_vector(VIDEO_PIXEL-1 downto 0); 
@@ -169,10 +168,7 @@ architecture structural of spgpu is
         data_n, data_p : out std_logic_vector(2 downto 0)
     );
     end component;
-    -- =========================================================================
-    -- INTERNAL SIGNALS
-    -- =========================================================================
-    
+
     -- Scheduler bus signals
     signal instr_word_axi_sig : std_logic_vector(INSTR_LENGTH-1 downto 0);
     signal fifo_out_core_sig  : sch_instr;
@@ -205,18 +201,18 @@ architecture structural of spgpu is
     signal data_r_int               : std_logic_vector(N_color-1 downto 0);
     signal v_sync_int           :  std_logic;
 
-    -- Sincronizzatore e generatore di impulso per VSYNC interrupt (verso dominio clk 100MHz)
-    signal vsync_meta   : std_logic := '1';
-    signal vsync_sync   : std_logic := '1';
-    signal vsync_sync_d : std_logic := '1';
-    signal vsync_pulse  : std_logic := '0';
+    signal vsync_meta    : std_logic := '1';
+    signal vsync_sync    : std_logic := '1';
+    signal vsync_sync_d  : std_logic := '1';
+    signal vsync_pulse   : std_logic := '0';
+
+    signal vsync_en_meta : std_logic := '1';
+    signal vsync_en_sync : std_logic := '1';
 
 begin
 
-    -- 64-bit instruction assembly for Scheduler
     instr_word_axi_sig <= instr_word;
 
-    -- Synchronous register for display Y coordinate
     process(pixelclock)
     begin
         if rising_edge(pixelclock) then
@@ -224,9 +220,7 @@ begin
         end if;
     end process;
 
-    -- =========================================================================
-    -- SCHEDULER INSTANTIATION
-    -- =========================================================================
+
     SCHEDULER_INST : spScheduler
     generic map(
         INSTR_LENGTH => INSTR_LENGTH,
@@ -249,9 +243,7 @@ begin
         instr_req_sc    => instr_req            -- Main request signal to top interface
     );
 
-    -- =========================================================================
-    -- ANALYZER INSTANTIATION
-    -- =========================================================================
+
     ANALYZER : spANALYZER 
     generic map(
       CLK_CNT  => CLK_CNT,
@@ -266,9 +258,7 @@ begin
       fps     => fps
     );
 
-    -- =========================================================================
-    -- CORE & TILE GENERATION
-    -- =========================================================================
+
     GEN_CORES_TILES: for i in 0 to N_cores-1 generate
         
         core_inst : spCORE
@@ -318,6 +308,7 @@ begin
             z_w         => pixel_z_sig(i),
             fb_swap     => fb_swap_general,
             v_sync      => v_sync_int,
+            vsync_en    => vsync_en_sync,
             swapped     => swapped_sig(i),
             tile_index  => std_logic_vector(to_unsigned(i, 4)),
             x_r         => x_r,
@@ -353,13 +344,11 @@ begin
         data_n => data_n,
         data_p => data_p
     );
-    -- =========================================================================
-    -- OUTPUT MUX FOR DISPLAY SCANNING
-    -- =========================================================================
+
     process(y_r_reg, tile_data_r)
         variable y_int : integer;
     begin
-        y_int := to_integer(unsigned(y_r_reg)); --MODIFICATO Y_REG IN TEST4
+        y_int := to_integer(unsigned(y_r_reg)); 
 
         if y_int < 24 then
             data_r_int <= tile_data_r(0);
@@ -386,9 +375,6 @@ begin
         end if;
     end process;
 
-    -- =========================================================================
-    -- GLOBAL SWAP MONITORING
-    -- =========================================================================
     swapped_general <= swapped_sig(0);
 
     process(fb_swap_sig)
@@ -401,22 +387,22 @@ begin
         fb_swap_general <= req_tmp;
     end process;
 
-    -- =========================================================================
-    -- VSYNC INTERRUPT PULSE GENERATION
-    -- =========================================================================
     process(clk, rst)
     begin
         if rst = '1' then
-            vsync_meta   <= '1';
-            vsync_sync   <= '1';
-            vsync_sync_d <= '1';
-            vsync_pulse  <= '0';
+            vsync_meta    <= '1';
+            vsync_sync    <= '1';
+            vsync_sync_d  <= '1';
+            vsync_pulse   <= '0';
+            vsync_en_meta <= '1';
+            vsync_en_sync <= '1';
         elsif rising_edge(clk) then
-            vsync_meta   <= v_sync_int;
-            vsync_sync   <= vsync_meta;
-            vsync_sync_d <= vsync_sync;
+            vsync_meta    <= v_sync_int;
+            vsync_sync    <= vsync_meta;
+            vsync_sync_d  <= vsync_sync;
+            vsync_en_meta <= vsync_en;
+            vsync_en_sync <= vsync_en_meta;
             
-            -- Genera impulso di 1 ciclo a 100MHz sul fronte attivo del VSYNC (transizione 1 -> 0 di v_sync_int)
             if vsync_sync_d = '1' and vsync_sync = '0' then
                 vsync_pulse <= '1';
             else
@@ -426,5 +412,6 @@ begin
     end process;
 
     vsync_pin <= vsync_pulse;
+    vsync_led <= vsync_en_sync;
 
 end structural;
