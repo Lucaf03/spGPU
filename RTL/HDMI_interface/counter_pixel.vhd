@@ -6,7 +6,7 @@ entity counter_pixel is
     generic(
         H_COORDINATE : integer;
         V_COORDINATE : integer;
-        N_coordinates      : integer;
+        N_pixel      : integer;
         VIDEO_pixel  : integer;
         HF_PORCH     : integer;
         HB_PORCH     : integer;
