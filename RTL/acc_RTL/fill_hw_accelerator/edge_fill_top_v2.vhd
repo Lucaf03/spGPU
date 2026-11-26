@@ -1,15 +1,12 @@
 library IEEE;
 use IEEE.STD_LOGIC_1164.ALL;
-
--- Uncomment the following library declaration if using
--- arithmetic functions with Signed or Unsigned values
 use IEEE.NUMERIC_STD.ALL;
 
 entity edge_fill_top_v2 is
     generic(
         N_pixel : integer
     );
-Port ( 
+Port (
     x1, y1, x2, y2, x3, y3 : in std_logic_vector(N_pixel-1 downto 0);
     clk, rst, start : in std_logic;
     finish : out std_logic;
@@ -21,39 +18,45 @@ Port (
 end edge_fill_top_v2;
 
 architecture Behavioral of edge_fill_top_v2 is
-    signal state, next_state : integer := 1;
-    signal enb_comp, start_area, start_edge : std_logic;
+    type fsm_t is (S_IDLE, S_INIT, S_WAIT_AREA, S_WAIT_EDGE, S_EVAL_STEP);
+    signal state : fsm_t := S_IDLE;
+
+    signal enb_comp, start_area, start_edge : std_logic := '0';
     signal done_area, done_w0, done_w1, done_w2 : std_logic;
-    signal x, y : std_logic_vector(N_pixel-1 downto 0);
+
+    signal x, y : std_logic_vector(N_pixel-1 downto 0) := (others => '0');
+    signal x_min_reg, x_max_reg, y_max_reg : std_logic_vector(N_pixel-1 downto 0) := (others => '0');
+    signal area_neg, area_pos : std_logic := '0';
+
     signal area, w0, w1, w2 : std_logic_vector((N_pixel+N_pixel+1) downto 0);
     signal minx, maxx, miny, maxy : std_logic_vector(N_pixel-1 downto 0);
 
-    component edge_fill_v2 is 
+    component edge_fill_v2 is
     generic(
         N_pixel : integer
     );
     port(
-        x1, y1, x2, y2, px, py : in std_logic_vector(N_pixel-1 downto 0); 
+        x1, y1, x2, y2, px, py : in std_logic_vector(N_pixel-1 downto 0);
         clk, rst, start : in std_logic;
         done : out std_logic;
         area : out std_logic_vector((N_pixel+N_pixel+1) downto 0)
     );
     end component;
-    
+
     component minmax is
     generic(
         N_pixel : integer
     );
     Port (
-        enable : in std_logic; 
+        enable : in std_logic;
         x1, x2, x3, y1, y2, y3 : in std_logic_vector(N_pixel-1 downto 0);
         minx, miny, maxx, maxy : out std_logic_vector(N_pixel-1 downto 0)
     );
     end component;
 
 begin
-    
-    MINMAX_MAP : minmax 
+
+    MINMAX_MAP : minmax
     generic map(
         N_pixel => N_pixel
     )
@@ -70,7 +73,8 @@ begin
         miny => miny,
         maxy => maxy
     );
-    EDGE_AREA_MAP_1 : edge_fill_v2 
+
+    EDGE_AREA_MAP_1 : edge_fill_v2
     generic map(
         N_pixel => N_pixel
     )
@@ -87,7 +91,8 @@ begin
         py => y3,
         area => area
     );
-    EDGE_AREA_MAP_2 : edge_fill_v2 
+
+    EDGE_AREA_MAP_2 : edge_fill_v2
     generic map(
         N_pixel => N_pixel
     )
@@ -104,7 +109,8 @@ begin
         py => y,
         area => w0
     );
-    EDGE_AREA_MAP_3 : edge_fill_v2 
+
+    EDGE_AREA_MAP_3 : edge_fill_v2
     generic map(
         N_pixel => N_pixel
     )
@@ -121,7 +127,8 @@ begin
         py => y,
         area => w1
     );
-    EDGE_AREA_MAP_4 : edge_fill_v2 
+
+    EDGE_AREA_MAP_4 : edge_fill_v2
     generic map(
         N_pixel => N_pixel
     )
@@ -139,112 +146,108 @@ begin
         area => w2
     );
 
-process(state, start, done_w0, done_w1, done_w2, x, maxx,y, maxy, done_area) begin
-    finish <= '0';
-        case state is 
-            when 1 =>
-                if start = '1' then
-                        next_state <= 2;
-                else 
-                        next_state <= 1;
-                end if;
-            when 2 =>
-                if done_area = '1' then
-                        next_state <= 3;
-                else 
-                        next_state <= 2;
-                end if;
-            when 3 => 
-                if done_w0 = '1' and done_w1 = '1' and done_w2 = '1' then
-                        next_state <= 4;
-                else 
-                        next_state <= 3;
-                end if;
-            when 4 => 
-                next_state <= 5;
-            when 5 =>
-                if unsigned(x) < unsigned(maxx) then
-                    next_state <= 3;
-                else 
-                    next_state <= 6;
-                end if;
-            when 6 =>
-                if unsigned(y) < unsigned(maxy) then
-                        next_state <= 3;
-                else  
-                        finish <= '1';
-                        next_state <= 1;
-                end if;
-            when others => 
-                next_state <= 1;
-            end case;
-      
-end process;
-
-process (clk, rst) begin
-    if rst = '1' then
-        state <= 1;
-    elsif rising_edge(clk) then
-        state <= next_state;
-    end if;
-end process;
-
-data_path : process(clk, rst) 
-begin
-    if rst = '1' then
-            enb_comp <= '0';
-            start_area <= '0';
-            x <= (others => '0');
-            y <= (others => '0');
-            start_edge <= '0';
-            start_area <= '0'; 
-            pixel_x <= (others => '0');
-            pixel_y <= (others => '0');
+    fsm_proc : process(clk, rst)
+        variable inside_tri : std_logic;
+    begin
+        if rst = '1' then
+            state       <= S_IDLE;
+            enb_comp    <= '0';
+            start_area  <= '0';
+            start_edge  <= '0';
+            finish      <= '0';
+            x           <= (others => '0');
+            y           <= (others => '0');
+            x_min_reg   <= (others => '0');
+            x_max_reg   <= (others => '0');
+            y_max_reg   <= (others => '0');
+            area_neg    <= '0';
+            area_pos    <= '0';
+            pixel_x     <= (others => '0');
+            pixel_y     <= (others => '0');
             pixel_color <= (others => '0');
             pixel_valid <= '0';
-    elsif rising_edge(clk) then
-        case state is 
-            when 1 => 
-                pixel_valid <= '0';
-                enb_comp <= '0';
-                start_area <= '0';
-                x <= (others => '0');
-                y <= (others => '0');
-                start_edge <= '0';
-            when 2 =>
-                pixel_valid <= '0';
-                start_area <= '1';
-                enb_comp <= '1';
-                y <= miny;
-                x <= minx;
-            when 3 =>
-                pixel_valid <= '0';
-                start_area <= '0';
-                start_edge <= '1';
-            when 4 =>
-                start_edge <= '0';
-                pixel_valid <= '1';
-                if signed(area) < 0 and signed(w0) <= 0 and signed( w1) <= 0 and signed(w2) <= 0 then
-                    pixel_x <= x;
-                    pixel_y <= y;
-                    pixel_color <= color;
-                elsif signed(area) >= 0 and signed(w0) >= 0 and signed( w1) >= 0 and signed(w2) >= 0 then
-                    pixel_x <= x;
-                    pixel_y <= y;
-                    pixel_color <= color; 
-                end if;
-            when 5 =>
-                pixel_valid <= '0';
-                x <= std_logic_vector(unsigned(x) + 1);
-            when 6 =>
-                pixel_valid <= '0';
-                y <= std_logic_vector(unsigned(y) + 1);
-                if unsigned(y) < unsigned(maxy) then
-                    x <= minx;
-                end if;
-            when others =>
-                null;
+        elsif rising_edge(clk) then
+            start_area  <= '0';
+            start_edge  <= '0';
+            finish      <= '0';
+            pixel_valid <= '0';
+
+            case state is
+                when S_IDLE =>
+                    enb_comp <= '0';
+                    if start = '1' then
+                        enb_comp <= '1';
+                        state    <= S_INIT;
+                    end if;
+
+                when S_INIT =>
+                    x          <= minx;
+                    y          <= miny;
+                    x_min_reg  <= minx;
+                    x_max_reg  <= maxx;
+                    y_max_reg  <= maxy;
+                    enb_comp   <= '0';
+                    start_area <= '1';
+                    state      <= S_WAIT_AREA;
+
+                when S_WAIT_AREA =>
+                    if done_area = '1' then
+                        if signed(area) < 0 then
+                            area_neg   <= '1';
+                            area_pos   <= '0';
+                            start_edge <= '1';
+                            state      <= S_WAIT_EDGE;
+                        elsif signed(area) > 0 then
+                            area_neg   <= '0';
+                            area_pos   <= '1';
+                            start_edge <= '1';
+                            state      <= S_WAIT_EDGE;
+                        else
+                            area_neg <= '0';
+                            area_pos <= '0';
+                            finish   <= '1';
+                            state    <= S_IDLE;
+                        end if;
+                    end if;
+
+                when S_WAIT_EDGE =>
+                    if done_w0 = '1' and done_w1 = '1' and done_w2 = '1' then
+                        state <= S_EVAL_STEP;
+                    end if;
+
+                when S_EVAL_STEP =>
+                    inside_tri := '0';
+                    if area_neg = '1' and signed(w0) <= 0 and signed(w1) <= 0 and signed(w2) <= 0 then
+                        inside_tri := '1';
+                    elsif area_pos = '1' and signed(w0) >= 0 and signed(w1) >= 0 and signed(w2) >= 0 then
+                        inside_tri := '1';
+                    end if;
+
+                    if inside_tri = '1' then
+                        pixel_x     <= x;
+                        pixel_y     <= y;
+                        pixel_color <= color;
+                        pixel_valid <= '1';
+                    end if;
+
+                    if unsigned(x) < unsigned(x_max_reg) then
+                        x          <= std_logic_vector(unsigned(x) + 1);
+                        start_edge <= '1';
+                        state      <= S_WAIT_EDGE;
+                    elsif unsigned(y) < unsigned(y_max_reg) then
+                        x          <= x_min_reg;
+                        y          <= std_logic_vector(unsigned(y) + 1);
+                        start_edge <= '1';
+                        state      <= S_WAIT_EDGE;
+                    else
+                        finish <= '1';
+                        state  <= S_IDLE;
+                    end if;
+
+                when others =>
+                    state <= S_IDLE;
             end case;
-    end if;
-end process;
+        end if;
+    end process;
+
 end Behavioral;

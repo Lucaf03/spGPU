@@ -9,9 +9,9 @@ generic(
 	FIFO_DEPTH     : integer := 12; --#Fifo available instruction locations
 	N_cores        : integer := 10; --#Cores/Tiles
 	N_pixel        : integer := 9;  --#Pixel coordinates bits
-	N_opcode       : integer := 8;   --#Opcode bits
+	N_opcode       : integer := 8;  --#Opcode bits
 	VIDEO_X        : integer := 320;
-    VIDEO_Y        : integer := 240
+	VIDEO_Y        : integer := 240
 );
 port(
 	clk, rst        : in std_logic;
@@ -27,34 +27,26 @@ end entity spScheduler;
 
 architecture RTL of spScheduler is
 
-	--type sch_instr is array(0 to N_cores-1) of std_logic_vector(INSTR_LENGTH-1 downto 0);
 	signal sch_instr_vector  : sch_instr;
 	signal state             : sch_state;
 	signal opcode            : std_logic_vector(N_opcode-1 downto 0);
 	signal y1, y2, y3, r     : std_logic_vector(N_pixel-1 downto 0);
 	signal y_max, y_min      : std_logic_vector(N_pixel-1 downto 0);
+
+	-- Registri di pipeline tra request (pre_decode) e schedule (tile dispatch) per 100 MHz timing closure
+	signal instr_reg         : std_logic_vector(INSTR_LENGTH-1 downto 0);
+	signal y_min_reg         : unsigned(N_pixel-1 downto 0);
+	signal y_max_reg         : unsigned(N_pixel-1 downto 0);
+
 	signal fifo_empty_vector : std_logic_vector(N_cores-1 downto 0);
 	signal fifo_full_vector  : std_logic_vector(N_cores-1 downto 0);
 	signal fifo_we_vector    : std_logic_vector(N_cores-1 downto 0);
 	signal fifo_valid_vector : std_logic_vector(N_cores-1 downto 0);
 
-	--signal fifo_full_wire : std_logic;
-	--signal instr_req_sc_int : std_logic; 
-
-	--function max_val(a, b : unsigned) return unsigned is
-	--begin
-    	--if a > b then return a; else return b; end if;
-	--end function;
-
-	--function min_val(a, b : unsigned) return unsigned is
-	--begin
-    	--if a < b then return a; else return b; end if;
-	--end function;
-
 	component sc_fifo is
 		generic(
 			INSTR_LENGTH : integer;
-			FIFO_DEPTH : integer
+			FIFO_DEPTH   : integer
 		);
 		port(
 			clk, rst     : in std_logic;
@@ -64,26 +56,23 @@ architecture RTL of spScheduler is
 			fifo_rd_data : out std_logic_vector(INSTR_LENGTH-1 downto 0);
 			fifo_valid   : out std_logic;
 			fifo_empty   : out std_logic;
-			fifo_full    : out std_logic	
+			fifo_full    : out std_logic
 		);
 	end component;
 
 begin
 
-    
 	fifo_valid_core <= fifo_valid_vector;
 	opcode <= instr_word_axi(N_opcode-1 downto 0);
 
 	y1 <= instr_word_axi(((2*N_pixel)+N_opcode)-1 downto (N_pixel+N_opcode));
 	y2 <= instr_word_axi(((4*N_pixel)+N_opcode)-1 downto ((3*N_pixel)+N_opcode));
 	y3 <= instr_word_axi(((6*N_pixel)+N_opcode)-1 downto ((5*N_pixel)+N_opcode));
-	r  <= instr_word_axi(((3*N_pixel)+N_opcode)-1 downto ((2*N_pixel)+N_opcode)); --Radius	(r)
-	
-	--instr_req_sc <= instr_req_sc_int;
-	--fifo_full_wire <= or fifo_full_vector;
-    
-	instr_req_sc <= '1' when (state = request and unsigned(fifo_full_vector) = 0) else '0';
-	
+	r  <= instr_word_axi(((3*N_pixel)+N_opcode)-1 downto ((2*N_pixel)+N_opcode)); -- Radius (r)
+
+	-- Bug #2 fix: non richiedere una nuova parola finche' una scrittura FIFO e' ancora pendente
+	instr_req_sc <= '1' when (state = request and unsigned(fifo_full_vector) = 0 and unsigned(fifo_we_vector) = 0) else '0';
+
 	GEN_FIFO: for i in 0 to N_cores-1 generate
 		FIFO : sc_fifo
 		generic map(
@@ -105,106 +94,104 @@ begin
 
 	pre_decode : process(opcode, y1, y2, y3, r)
 	begin
+		case opcode(3 downto 0) is
+			when "0001" => -- DRAWPIXEL
+				y_max <= y1;
+				y_min <= y1;
 
-	    case opcode(3 downto 0) is
-	        when "0001" => -- DRAWPIXEL
-	            y_max <= y1;
-	            y_min <= y1;
+			when "0010" => -- DRAWLINE
+				y_max <= std_logic_vector(max_val(unsigned(y1), unsigned(y2)));
+				y_min <= std_logic_vector(min_val(unsigned(y1), unsigned(y2)));
 
-	        when "0010" => -- DRAWLINE
-	            y_max <= std_logic_vector(max_val(unsigned(y1), unsigned(y2)));
-	            y_min <= std_logic_vector(min_val(unsigned(y1), unsigned(y2)));
+			when "0011" | "0100" => -- DRAWTRIANGLE | DRAWTRIANGLE_F
+				y_max <= std_logic_vector(max_val(max_val(unsigned(y1), unsigned(y2)), unsigned(y3)));
+				y_min <= std_logic_vector(min_val(min_val(unsigned(y1), unsigned(y2)), unsigned(y3)));
 
-	        when "0011" | "0100" => -- DRAWTRIANGLE | DRAWTRIANGLE_F
-	            y_max <= std_logic_vector(max_val(max_val(unsigned(y1), unsigned(y2)), unsigned(y3)));
-	            y_min <= std_logic_vector(min_val(min_val(unsigned(y1), unsigned(y2)), unsigned(y3)));
+			when "0101" | "0110" => -- DRAWCIRCLE | DRAWCIRCLE_F
+				if unsigned(y1) > (VIDEO_Y - unsigned(r)) then
+					y_max <= std_logic_vector(to_unsigned(VIDEO_Y - 1, N_pixel));
+				else
+					y_max <= std_logic_vector(unsigned(y1) + unsigned(r));
+				end if;
 
-	        when "0101" | "0110" => -- DRAWCIRCLE | DRAWCIRCLE_F
-	        	if unsigned(y1) > (VIDEO_Y - unsigned(r)) then
-	        		y_max <= std_logic_vector(to_unsigned(VIDEO_Y, N_pixel) - 1);
-	        	else
-	            	y_max <= std_logic_vector(unsigned(y1) + unsigned(r));
-	            end if;
+				if unsigned(y1) < unsigned(r) then
+					y_min <= (others => '0');
+				elsif (unsigned(y1) - unsigned(r)) >= VIDEO_Y then
+					y_min <= std_logic_vector(to_unsigned(VIDEO_Y - 1, N_pixel));
+				else
+					y_min <= std_logic_vector(unsigned(y1) - unsigned(r));
+				end if;
 
-	            if unsigned(y1) < unsigned(r) then
-	                y_min <= (others => '0');
-	            else
-	                y_min <= std_logic_vector(unsigned(y1) - unsigned(r));
-	            end if;
-
-	        when others =>
-	            y_max <= (others => '0');
-	            y_min <= (others => '0');
-	    end case;
+			when others =>
+				y_max <= (others => '0');
+				y_min <= (others => '0');
+		end case;
 	end process pre_decode;
 
 	sch_fsm : process(clk, rst)
-	variable v_core_start, v_core_end : integer range 0 to N_cores-1;
 	begin
 		if rst = '1' then
-			--instr_req_sc_int <= '0';
 			for i in 0 to N_cores-1 loop
 				sch_instr_vector(i) <= (others => '0');
 			end loop;
+			instr_reg      <= (others => '0');
+			y_min_reg      <= (others => '0');
+			y_max_reg      <= (others => '0');
 			fifo_we_vector <= (others => '0');
-			state <= request;
+			state          <= request;
 		elsif rising_edge(clk) then
 			case state is
 				when request =>
+					fifo_we_vector <= (others => '0');
 
 					if unsigned(fifo_full_vector) /= 0 then
-						--instr_req_sc_int <= '0';
 						state <= request;
 					elsif instr_valid_axi = '1' then
-						--instr_req_sc_int <= '0';
-						state <= schedule;
-					else 
-						--instr_req_sc_int <= '1';
+						instr_reg <= instr_word_axi;
+						y_min_reg <= unsigned(y_min);
+						y_max_reg <= unsigned(y_max);
+						state     <= schedule;
+					else
 						state <= request;
 					end if;
 
-					fifo_we_vector <= (others => '0');
-
 				when schedule =>
+					for i in 0 to N_cores-1 loop
+						sch_instr_vector(i) <= instr_reg;
+					end loop;
 
-	                v_core_start := 0;
-	                v_core_end   := 0;
+					case instr_reg(3 downto 0) is
+						when "0000" | "0111" | "1000" => -- NOP | SETCOLOR | SWAP_BUFFERS (broadcast)
+							fifo_we_vector <= (others => '1');
 
-				    for i in 0 to N_cores-1 loop
-				        if unsigned(y_min) >= Y_TILE_START(i) then 
-				            v_core_start := i; 
-				        end if;
-				        if unsigned(y_max) >= Y_TILE_START(i) then 
-				            v_core_end := i; 
-				        end if;
-				    end loop;
+						when "0001" | "0010" | "0011" | "0100" | "0101" | "0110" =>
+							for i in 0 to N_cores-1 loop
+								if i = N_cores-1 then
+									if y_max_reg >= to_unsigned(Y_TILE_START(i), N_pixel) then
+										fifo_we_vector(i) <= '1';
+									else
+										fifo_we_vector(i) <= '0';
+									end if;
+								else
+									if y_max_reg >= to_unsigned(Y_TILE_START(i), N_pixel) and
+									   y_min_reg <= to_unsigned(Y_TILE_START(i) + TILE_Y - 1, N_pixel) then
+										fifo_we_vector(i) <= '1';
+									else
+										fifo_we_vector(i) <= '0';
+									end if;
+								end if;
+							end loop;
 
-				    if v_core_start > v_core_end then
-				        v_core_end := v_core_start;
-				    end if;
+						when others =>
+							fifo_we_vector <= (others => '0');
+					end case;
 
-	                case opcode(3 downto 0) is 
-	                    when "0000" | "0111" | "1000" => 
-	                        for i in 0 to N_cores-1 loop
-	                            sch_instr_vector(i) <= instr_word_axi;
-	                            fifo_we_vector(i)  <= '1';
-	                        end loop;
+					state <= request;
 
-	                    when "0001" | "0010" | "0011" | "0100" | "0101" | "0110" =>
-	                        for i in 0 to N_cores-1 loop
-	                            if i >= v_core_start and i <= v_core_end then
-	                                sch_instr_vector(i) <= instr_word_axi;
-	                                fifo_we_vector(i)  <= '1';
-	                            else 
-	                            	sch_instr_vector(i) <= (others => '0');
-	                            	fifo_we_vector(i)  <= '0';
-	                            end if;
-	                        end loop;
-	                    when others => NULL;
-	                end case;
-	                state <= request;
-	            when others => NULL;
-		    end case;
+				when others =>
+					fifo_we_vector <= (others => '0');
+					state <= request;
+			end case;
 		end if;
 	end process sch_fsm;
 end architecture RTL;

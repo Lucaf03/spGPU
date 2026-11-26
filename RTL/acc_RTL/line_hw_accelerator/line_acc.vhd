@@ -34,6 +34,9 @@ begin
         
     begin
         if rst = '1' then
+            state <= IDLE;
+            x_temp <= (others => '0');
+            y_temp <= (others => '0');
             pixel_x <= (others => '0');
             pixel_y <= (others => '0');
             finish <= '0';
@@ -49,8 +52,8 @@ begin
                 when IDLE => 
                     finish <= '0';
                     pixel_valid <= '0';
-                    x_temp(N_pixel-1 downto 0) <= x1;
-                    y_temp(N_pixel-1 downto 0) <= y1;
+                    x_temp <= '0' & x1;
+                    y_temp <= '0' & y1;
                     if start = '1' then
                         dx := abs(to_integer(unsigned(x2)) - to_integer(unsigned(x1)));
                         dy := abs(to_integer(unsigned(y2)) - to_integer(unsigned(y1)));
@@ -68,9 +71,9 @@ begin
                when DRAW => 
                     finish <= '0';
                     pixel_valid <= '1';
+                    pixel_x <= x_temp(N_pixel-1 downto 0);
+                    pixel_y <= y_temp(N_pixel-1 downto 0);
                     if unsigned(x_temp(N_pixel-1 downto 0)) /= unsigned(x2) or unsigned(y_temp(N_pixel-1 downto 0)) /= unsigned(y2) then
-                        pixel_x <= x_temp(N_pixel-1 downto 0);
-                        pixel_y <= y_temp(N_pixel-1 downto 0);
                         e2 := 2*err;
                         if(e2 > (-dy)) then
                             err := err - dy;

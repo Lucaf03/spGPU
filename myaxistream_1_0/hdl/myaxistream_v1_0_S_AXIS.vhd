@@ -1,106 +1,77 @@
-library ieee;
-use ieee.std_logic_1164.all;
-use ieee.numeric_std.all;
+    library ieee;
+    use ieee.std_logic_1164.all;
+    use ieee.numeric_std.all;
 
-entity myaxistream_v1_0_S_AXIS is
-    generic (
-        C_S_AXIS_TDATA_WIDTH    : integer   := 64
-    );
-    port (
-        ready_enb : in std_logic;
-        instr_valid : out std_logic;
-        instr_word : out std_logic_vector(C_S_AXIS_TDATA_WIDTH-1 downto 0);
-        S_AXIS_ACLK : in std_logic;
-        S_AXIS_ARESETN  : in std_logic;
-        S_AXIS_TREADY   : out std_logic;
-        S_AXIS_TDATA    : in std_logic_vector(C_S_AXIS_TDATA_WIDTH-1 downto 0);
-        S_AXIS_TVALID   : in std_logic
-    );
-end myaxistream_v1_0_S_AXIS;
+    entity myaxistream_v1_0_S_AXIS is
+        generic (
+            C_S_AXIS_TDATA_WIDTH : integer := 64
+        );
+        port (
+            ready_enb      : in  std_logic;
+            instr_valid    : out std_logic;
+            instr_word     : out std_logic_vector(C_S_AXIS_TDATA_WIDTH-1 downto 0);
+            S_AXIS_ACLK    : in  std_logic;
+            S_AXIS_ARESETN : in  std_logic;
+            S_AXIS_TREADY  : out std_logic;
+            S_AXIS_TDATA   : in  std_logic_vector(C_S_AXIS_TDATA_WIDTH-1 downto 0);
+            S_AXIS_TVALID  : in  std_logic
+        );
+    end myaxistream_v1_0_S_AXIS;
 
-architecture arch_imp of myaxistream_v1_0_S_AXIS is
+    architecture arch_imp of myaxistream_v1_0_S_AXIS is
 
-    type FSM is (WAIT_S, TX1_S, TX2_S);
-    signal state_t, next_state_t : FSM;
-    signal tready : std_logic;
-    signal fsm_start_edge, fsm_start_prev : std_logic;
+        type FSM is (WAIT_S, RX_S);
+        signal state_t        : FSM;
+        signal tready         : std_logic;
+        signal fsm_start_prev : std_logic;
+        signal fsm_start_edge : std_logic;
 
-begin 
-    -- Processo per rilevamento fronte di salita di fsm_start
-    process(S_AXIS_ACLK, S_AXIS_ARESETN)
     begin
-        if S_AXIS_ARESETN = '0' then
-            fsm_start_prev  <= '0';
-            fsm_start_edge  <= '0';
-        elsif rising_edge(S_AXIS_ACLK) then
-            fsm_start_edge <= '1' when (ready_enb = '1' and fsm_start_prev = '0') else '0';
-            fsm_start_prev <= ready_enb;
-        end if;
-    end process;
 
-    S_AXIS_TREADY <= tready;
-    process(all) 
-    begin
-        if S_AXIS_ARESETN = '0' then
-            next_state_t <= WAIT_S;
-        else 
-            case state_t is
-                when WAIT_S => 
-                     if fsm_start_edge = '1' then
-                        next_state_t <= TX1_S;
-                     else 
-                        next_state_t <= WAIT_S;
-                     end if;
-                when TX1_S =>
-                     if S_AXIS_TVALID = '1' then
-                        next_state_t <= TX2_S;
-                     else 
-                        next_state_t <= TX1_S;
-                     end if;
-               when TX2_S =>
-                    next_state_t <= WAIT_S;
-               when others => 
-                    next_state_t <= WAIT_S;        
-            end case;
-        end if;        
-    end process;
-    
-    process(S_AXIS_ACLK)
-    begin
-        if rising_edge(S_AXIS_ACLK) then
-            if S_AXIS_ARESETN = '0' then
-                state_t <= WAIT_S;
-            else 
-                state_t <= next_state_t;
-           end if;
-        end if;
-    end process;
-    
-    process(S_AXIS_ACLK) 
-    begin
-           if rising_edge(S_AXIS_ACLK) then
-               if S_AXIS_ARESETN = '0' then
-                    tready <= '0';
-                    instr_valid <= '0';
-                    instr_word <= (others => '0');
-                else 
+        S_AXIS_TREADY <= tready;
+
+        -- Rilevamento combinatorio del fronte di salita di ready_enb (valido in VHDL-93 e VHDL-2008)
+        fsm_start_edge <= '1' when (ready_enb = '1' and fsm_start_prev = '0') else '0';
+
+        -- FSM sincrona con gestione corretta dell'handshake AXI4-Stream
+        process(S_AXIS_ACLK)
+        begin
+            if rising_edge(S_AXIS_ACLK) then
+                if S_AXIS_ARESETN = '0' then
+                    state_t        <= WAIT_S;
+                    tready         <= '0';
+                    instr_valid    <= '0';
+                    instr_word     <= (others => '0');
+                    fsm_start_prev <= '0';
+                else
+                    fsm_start_prev <= ready_enb;
+                    instr_valid    <= '0'; -- Default: impulso alto per 1 solo ciclo di clock
+
                     case state_t is
                         when WAIT_S =>
-                            tready <= '0';
-                            instr_valid <= '0';
-                        when TX1_S =>
-                            tready <= '1';
-                            instr_valid <= '0';
-                        when TX2_S => 
-                            instr_word <= S_AXIS_TDATA;
-                            instr_valid <= '1';
-                            tready <= '0';
-                        when others => 
-                            tready <= '0';
-                            instr_valid <= '0';
+                            if fsm_start_edge = '1' then
+                                tready  <= '1';
+                                state_t <= RX_S;
+                            else
+                                tready  <= '0';
+                                state_t <= WAIT_S;
+                            end if;
+
+                        when RX_S =>
+                            -- Handshake AXI4-Stream: trasferimento sul fronte in cui TVALID='1' e TREADY='1'
+                            if S_AXIS_TVALID = '1' and tready = '1' then
+                                instr_word  <= S_AXIS_TDATA;
+                                instr_valid <= '1';
+                                tready      <= '0';
+                                state_t     <= WAIT_S;
+                            end if;
+
+                        when others =>
+                            tready  <= '0';
+                            state_t <= WAIT_S;
                     end case;
-               end if;
-        end if;
-    end process;
-   
-end arch_imp;
+                end if;
+            end if;
+        end process;
+
+    end arch_imp;

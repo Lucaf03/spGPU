@@ -45,9 +45,6 @@ architecture RTL of spEXEC is
     signal finish_swap : std_logic;
     signal z : std_logic;
     
-    -- ==========================================
-    -- SEGNALI INTERNI PER IL CLIPPING
-    -- ==========================================
     signal pixel_x_int     : std_logic_vector(N_pixel-1 downto 0);
     signal pixel_y_int     : std_logic_vector(N_pixel-1 downto 0);
     signal pixel_color_int : std_logic_vector(N_color-1 downto 0);
@@ -119,8 +116,6 @@ begin
     pixel_valid_wire(2) <= '0';
 
     finish_exec <= acc_finish_vec(0) or acc_finish_vec(1) or acc_finish_vec(2) or  acc_finish_vec(3) or acc_finish_vec(4) or acc_finish_vec(5) or finish_swap;
-    
-    -- Assegno l'OR dei valid al segnale interno
     pixel_valid_int <= pixel_valid_wire(0) or pixel_valid_wire(1) or pixel_valid_wire(2) or pixel_valid_wire(3) or pixel_valid_wire(4) or pixel_valid_wire(5);
 
 
@@ -163,9 +158,6 @@ begin
         end if;
     end process;
     
-    -- ==========================================
-    -- MULTIPLEXER VERSO SEGNALI INTERNI
-    -- ==========================================
     pixel_out_proc : process(acc_busy_vec, pixel_wire_x, pixel_wire_y, pixel_color_wire)
     begin
         case acc_busy_vec is
@@ -196,44 +188,42 @@ begin
         end case;
     end process pixel_out_proc; 
 
-    -- ==========================================
-    -- PROCESSO DI CLIPPING
-    -- ==========================================
-    pixel_clip_proc : process(pixel_x_int, pixel_y_int, pixel_color_int, z_i, pixel_valid_int, tile_index)
+
+    pixel_clip_proc : process(clk, rst)
         variable x_coord, y_coord : integer;
         variable y_min, y_max : integer;
     begin
-        -- Cast a integer delle coordinate
-        x_coord := to_integer(unsigned(pixel_x_int));
-        y_coord := to_integer(unsigned(pixel_y_int));
-        
-        -- Calcolo le righe minime e massime assegnate a questa tile
-        -- (Moltiplicando l'indice per 24: es. Tile 0 -> 0-23, Tile 1 -> 24-47, ecc.)
-        y_min := to_integer(unsigned(tile_index)) * 24;
-        y_max := y_min + 23;
-        
-        -- I segnali vengono passati sempre per non lasciare latches (tranne il valid)
-        pixel_x_o     <= pixel_x_int;
-        pixel_y_o     <= pixel_y_int;
-        pixel_color_o <= pixel_color_int;
-        pixel_z_o     <= z_i;
-        
-        if pixel_valid_int = '1' then
-            -- Verifica se le coordinate ricadono all'interno del riquadro corretto
-            if (x_coord >= 0 and x_coord < 320) and (y_coord >= y_min and y_coord <= y_max) then
-                pixel_valid_o <= '1';
-            else
-                pixel_valid_o <= '0'; -- Forza a zero se fuori dalla tile
-            end if;
-        else
+        if rst = '1' then
+            pixel_x_o     <= (others => '0');
+            pixel_y_o     <= (others => '0');
+            pixel_color_o <= (others => '0');
+            pixel_z_o     <= (others => '0');
             pixel_valid_o <= '0';
+        elsif rising_edge(clk) then
+            x_coord := to_integer(unsigned(pixel_x_int));
+            y_coord := to_integer(unsigned(pixel_y_int));
+
+            y_min := to_integer(unsigned(tile_index)) * 24;
+            y_max := y_min + 23;
+
+            pixel_x_o     <= pixel_x_int;
+            pixel_y_o     <= pixel_y_int;
+            pixel_color_o <= pixel_color_int;
+            pixel_z_o     <= z_i;
+
+            if pixel_valid_int = '1' then
+                if (x_coord >= 0 and x_coord < 320) and (y_coord >= y_min and y_coord <= y_max) then
+                    pixel_valid_o <= '1';
+                else
+                    pixel_valid_o <= '0';
+                end if;
+            else
+                pixel_valid_o <= '0';
+            end if;
         end if;
     end process pixel_clip_proc;
 
 
-    -- ==========================================
-    -- ISTANZIAZIONE ACCELERATORI
-    -- ==========================================
     LINE : LINE_ACC
     generic map(
         N_pixel => N_pixel

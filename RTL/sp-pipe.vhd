@@ -46,7 +46,7 @@ begin
 	instr_o <= instr;
 	dec_instr_o <= dec_instr;
 	instr_req <= instr_req_int;
-	instr  <= instr_word when instr_req_int = '1' else (others => '0');
+	instr  <= instr_word;
 	fetch_proc : process(clk, rst)
 	begin 
 		if rst = '1' then
