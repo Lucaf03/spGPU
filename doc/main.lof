@@ -1,23 +1,17 @@
 \addvspace {10\p@ }
 \addvspace {10\p@ }
-\contentsline {figure}{\numberline {2.1}{\ignorespaces spGPU System-on-Chip (SoC) Top-Level Architecture and Interconnect.}}{9}{figure.2.1}%
+\contentsline {figure}{\numberline {2.1}{\ignorespaces Fixed-width 64-bit \texttt {spISA} instruction bitfield layouts.}}{8}{figure.2.1}%
 \addvspace {10\p@ }
-\contentsline {figure}{\numberline {3.1}{\ignorespaces spISA 64-Bit Instruction Word Bitfield Allocations.}}{11}{figure.3.1}%
-\addvspace {10\p@ }
-\contentsline {figure}{\numberline {4.1}{\ignorespaces spGPU Multicore Spatial Tiling and Display Scanning Architecture.}}{14}{figure.4.1}%
-\addvspace {10\p@ }
-\contentsline {figure}{\numberline {5.1}{\ignorespaces Dynamic Instruction Scheduler (\texttt {spScheduler}) Microarchitecture.}}{16}{figure.5.1}%
-\addvspace {10\p@ }
-\contentsline {figure}{\numberline {6.1}{\ignorespaces Microarchitecture of the Single Graphics Core (\texttt {spCORE}).}}{19}{figure.6.1}%
-\addvspace {10\p@ }
-\contentsline {figure}{\numberline {7.1}{\ignorespaces Mathematical Data Paths of the Hardware Accelerators: (a) Bresenham Line Unit, (b) Triangle Edge Equations Rasterizer, and (c) Filled Circle Scanline Generator.}}{22}{figure.7.1}%
-\addvspace {10\p@ }
-\contentsline {figure}{\numberline {8.1}{\ignorespaces Microarchitecture of the Tile Framebuffer and Integrated Z-Buffer (\texttt {tile.vhd}).}}{26}{figure.8.1}%
-\addvspace {10\p@ }
-\contentsline {figure}{\numberline {9.1}{\ignorespaces Complete HDMI Display and Physical Transmission Pipeline.}}{29}{figure.9.1}%
-\addvspace {10\p@ }
-\contentsline {figure}{\numberline {10.1}{\ignorespaces Dual-Interrupt Hardware/Software Synchronization and Frame Timing Diagram.}}{33}{figure.10.1}%
+\contentsline {figure}{\numberline {3.1}{\ignorespaces Single-core \texttt {spGPU} top-level microarchitecture and dataflow.}}{11}{figure.3.1}%
 \addvspace {10\p@ }
 \addvspace {10\p@ }
 \addvspace {10\p@ }
+\contentsline {figure}{\numberline {6.1}{\ignorespaces Multi-core spatial partitioning into ten $320 \times 24$ horizontal strips, pairing each \texttt {spCORE} with a dedicated BRAM tile and recombining pixels through the $25\,\text {MHz}$ scanline multiplexer.}}{21}{figure.6.1}%
 \addvspace {10\p@ }
+\contentsline {figure}{\numberline {7.1}{\ignorespaces Two-stage pipelined architecture of \texttt {spScheduler}, illustrating combinational vertical bounding-box extraction, pipeline registers, parallel 10-tile overlap checks, per-core 15-entry FIFOs, and lossless backpressure gating.}}{27}{figure.7.1}%
+\addvspace {10\p@ }
+\contentsline {figure}{\numberline {8.1}{\ignorespaces System-on-Chip overview of the Zynq-7000 PS--PL interface connecting the ARM Cortex-A9 host, AXI DMA, \texttt {myaxistream\_0} bridge, spGPU pipeline, and GIC interrupts.}}{29}{figure.8.1}%
+\addvspace {10\p@ }
+\addvspace {10\p@ }
+\addvspace {10\p@ }
+\contentsline {figure}{\numberline {A.1}{\ignorespaces Complete Vivado 2023.1 Block Design (\texttt {design\_1.bd}) Shared by Multicore and Single-Core spGPU}}{41}{figure.A.1}%

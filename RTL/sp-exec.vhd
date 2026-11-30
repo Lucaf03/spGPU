@@ -50,6 +50,12 @@ architecture RTL of spEXEC is
     signal pixel_color_int : std_logic_vector(N_color-1 downto 0);
     signal pixel_valid_int : std_logic;
 
+    -- Multiplier-free tile vertical bounds: tile_y_min = tile_index*24, tile_y_max = tile_y_min+23
+    signal tile_y_min_u    : unsigned(N_pixel-1 downto 0);
+    signal tile_y_max_u    : unsigned(N_pixel-1 downto 0);
+    signal tile_y_min_s    : std_logic_vector(N_pixel-1 downto 0);
+    signal tile_y_max_s    : std_logic_vector(N_pixel-1 downto 0);
+
     component LINE_ACC is 
         generic(
             N_pixel : integer
@@ -57,6 +63,7 @@ architecture RTL of spEXEC is
         Port ( 
             clk, rst, start : in std_logic;
             x1, x2, y1, y2 : in std_logic_vector(N_pixel-1 downto 0);
+            tile_y_min, tile_y_max : in std_logic_vector(N_pixel-1 downto 0);
             color : in std_logic_vector(14 downto 0);
             z_in : in std_logic; 
             z_out : out std_logic;
@@ -72,6 +79,7 @@ architecture RTL of spEXEC is
     );
     Port ( 
         x1, y1, x2, y2, x3, y3 : in std_logic_vector(N_pixel-1 downto 0);
+        tile_y_min, tile_y_max : in std_logic_vector(N_pixel-1 downto 0);
         clk, rst, start : in std_logic;
         finish : out std_logic;
         color : in std_logic_vector(14 downto 0);
@@ -103,6 +111,7 @@ architecture RTL of spEXEC is
     Port ( 
         clk, rst, start : in std_logic;
         xc, yc, r: in std_logic_vector(N_pixel-1 downto 0);
+        tile_y_min, tile_y_max : in std_logic_vector(N_pixel-1 downto 0);
         color : in std_logic_vector(14 downto 0);
         pixel_x, pixel_y : out std_logic_vector(N_pixel-1 downto 0);
         pixel_color : out std_logic_vector(14 downto 0);
@@ -112,6 +121,11 @@ architecture RTL of spEXEC is
     end component;
 
 begin
+    tile_y_min_u <= shift_left(resize(unsigned(tile_index), N_pixel), 4) +
+                    shift_left(resize(unsigned(tile_index), N_pixel), 3);
+    tile_y_max_u <= tile_y_min_u + to_unsigned(23, N_pixel);
+    tile_y_min_s <= std_logic_vector(tile_y_min_u);
+    tile_y_max_s <= std_logic_vector(tile_y_max_u);
     acc_finish_vec(2) <= '0';
     pixel_valid_wire(2) <= '0';
 
@@ -158,6 +172,9 @@ begin
         end if;
     end process;
     
+    -- ==========================================
+    -- MULTIPLEXER VERSO SEGNALI INTERNI
+    -- ==========================================
     pixel_out_proc : process(acc_busy_vec, pixel_wire_x, pixel_wire_y, pixel_color_wire)
     begin
         case acc_busy_vec is
@@ -188,7 +205,9 @@ begin
         end case;
     end process pixel_out_proc; 
 
-
+    -- ==========================================
+    -- PROCESSO DI CLIPPING + REGISTRO DI PIPELINE (100 MHz timing closure)
+    -- ==========================================
     pixel_clip_proc : process(clk, rst)
         variable x_coord, y_coord : integer;
         variable y_min, y_max : integer;
@@ -224,6 +243,9 @@ begin
     end process pixel_clip_proc;
 
 
+    -- ==========================================
+    -- ISTANZIAZIONE ACCELERATORI
+    -- ==========================================
     LINE : LINE_ACC
     generic map(
         N_pixel => N_pixel
@@ -236,6 +258,8 @@ begin
         y1          => y1,
         x2          => x2,
         y2          => y2,
+        tile_y_min  => tile_y_min_s,
+        tile_y_max  => tile_y_max_s,
         z_in        => '0',
         z_out       => z,
         color       => color,
@@ -260,6 +284,8 @@ begin
         y2          => y2,
         x3          => x3,
         y3          => y3,
+        tile_y_min  => tile_y_min_s,
+        tile_y_max  => tile_y_max_s,
         color       => color,
         pixel_x     => pixel_wire_x(3),
         pixel_y     => pixel_wire_y(3),
@@ -298,6 +324,8 @@ begin
         xc          => x1,
         yc          => y1,
         r           => x2,
+        tile_y_min  => tile_y_min_s,
+        tile_y_max  => tile_y_max_s,
         color       => color,
         pixel_valid => pixel_valid_wire(5),
         pixel_x     => pixel_wire_x(5),

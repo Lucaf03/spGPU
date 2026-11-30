@@ -1,19 +1,27 @@
 \addvspace {10\p@ }
-\contentsline {table}{\numberline {1.1}{\ignorespaces spGPU Hardware Architectural Specifications}}{7}{table.1.1}%
+\contentsline {table}{\numberline {1.1}{\ignorespaces Languages and EDA/Software Toolchain Used in spGPU.}}{6}{table.1.1}%
 \addvspace {10\p@ }
-\addvspace {10\p@ }
-\contentsline {table}{\numberline {3.1}{\ignorespaces spISA 64-Bit Instruction Set Summary}}{12}{table.3.1}%
-\addvspace {10\p@ }
-\contentsline {table}{\numberline {4.1}{\ignorespaces Multicore Tile Mapping and Memory Footprint}}{15}{table.4.1}%
-\addvspace {10\p@ }
+\contentsline {table}{\numberline {2.1}{\ignorespaces spISA Opcode Summary and Hardware Execution Mapping.}}{8}{table.2.1}%
+\contentsline {table}{\numberline {2.2}{\ignorespaces Exact Bitfield Allocation Across \texttt {spISA} Instruction Classes.}}{9}{table.2.2}%
 \addvspace {10\p@ }
 \addvspace {10\p@ }
 \addvspace {10\p@ }
+\contentsline {table}{\numberline {5.1}{\ignorespaces Comparison between the single-core full-screen framebuffer and the 10-core tiled memory subsystem.}}{17}{table.5.1}%
+\contentsline {table}{\numberline {5.2}{\ignorespaces States and outputs of the swap and auto-clear FSM (\texttt {rst\_fsm}).}}{18}{table.5.2}%
 \addvspace {10\p@ }
+\contentsline {table}{\numberline {6.1}{\ignorespaces Vertical coordinate partitioning across the ten compute cores and BRAM tiles.}}{21}{table.6.1}%
 \addvspace {10\p@ }
-\contentsline {table}{\numberline {10.1}{\ignorespaces Hardware Interrupt Mapping to ARM Cortex-A9 GIC}}{33}{table.10.1}%
+\contentsline {table}{\numberline {7.1}{\ignorespaces Dispatch policy and vertical bounding-box rules in \texttt {spScheduler}.}}{25}{table.7.1}%
 \addvspace {10\p@ }
+\contentsline {table}{\numberline {8.1}{\ignorespaces Zynq-7000 PS--PL interface summary for spGPU (identical for single-core and multicore bitstreams).}}{29}{table.8.1}%
 \addvspace {10\p@ }
+\contentsline {table}{\numberline {9.1}{\ignorespaces Public bare-metal driver API implemented in \texttt {sp\_lib.c}.}}{34}{table.9.1}%
 \addvspace {10\p@ }
-\contentsline {table}{\numberline {13.1}{\ignorespaces Estimated FPGA Resource Utilization on Xilinx Zynq XC7Z020}}{40}{table.13.1}%
+\contentsline {table}{\numberline {10.1}{\ignorespaces Post-implementation resource utilization and timing comparison on \texttt {xc7z020clg400-1} (Vivado 2023.1).}}{36}{table.10.1}%
+\contentsline {table}{\numberline {10.2}{\ignorespaces Overview of the bare-metal spGPU benchmark suite.}}{37}{table.10.2}%
+\contentsline {table}{\numberline {10.3}{\ignorespaces Standalone benchmark results (\texttt {bench1}--\texttt {bench4}): $10\,\text {s}$ steady-state averages on PYNQ-Z1.}}{38}{table.10.3}%
+\contentsline {table}{\numberline {10.4}{\ignorespaces Automated 6-workload suite results (\texttt {bench5\_suite\_auto}, uncapped \texttt {SW0 = DOWN}): phase averages on PYNQ-Z1.}}{38}{table.10.4}%
 \addvspace {10\p@ }
+\contentsline {table}{\numberline {A.1}{\ignorespaces Synthesizable VHDL-93 RTL Files in \texttt {sources\_1} (Multicore: 20 files; Single-Core: 18 files)}}{40}{table.A.1}%
+\contentsline {table}{\numberline {A.2}{\ignorespaces Complete Block Design Net and Interface Connection Table (\texttt {design\_1.bd})}}{43}{table.A.2}%
+\contentsline {table}{\numberline {A.3}{\ignorespaces Address Editor Memory Map (\texttt {design\_1.bd}, Identical for Multicore and Single-Core)}}{44}{table.A.3}%

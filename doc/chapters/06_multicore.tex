@@ -1,0 +1,91 @@
+\chapter{Multi-Core Microarchitecture}\label{chap:multicore}
+
+To scale pixel fill-rate beyond a single rasterization pipeline without introducing shared-memory contention, spGPU replicates the compute core and partitions the $320 \times 240$ framebuffer into ten independent horizontal tile strips. All ten cores operate concurrently at $100\,\text{MHz}$ under a single top-level wrapper (\texttt{sp-gpu.vhd}) that preserves the exact external port interface of the single-core variant for direct architectural comparison.
+
+\section{10-Core Tiled Architecture Overview}
+
+As illustrated in Figure~\ref{fig:multicore_tiling}, \texttt{sp-gpu.vhd} instantiates five primary subsystems:
+\begin{enumerate}
+    \item \textbf{\texttt{spScheduler}:} Decodes incoming 64-bit spISA commands from the AXI4-Stream interface and routes them into ten private 15-entry instruction FIFOs.
+    \item \textbf{$10 \times$ \texttt{spCORE}:} Independent execution units, each statically assigned a 4-bit \texttt{tile\_index} $i \in \{0, \dots, 9\}$ and equipped with its own command decoder, color register, hardware rasterizers, and tile clipping unit.
+    \item \textbf{$10 \times$ \texttt{tile}:} Private double-buffered SDP BRAM framebuffers and Z-buffers, each storing one $320 \times 24$ strip.
+    \item \textbf{Output Scanline Multiplexer and \texttt{vga\_struct}:} Combines the ten tile read ports at $25\,\text{MHz}$ into a unified $320 \times 240$ pixel stream upscaled $2\times$ to $640 \times 480$ @ $60\,\text{Hz}$ HDMI.
+    \item \textbf{\texttt{spANALYZER}:} Hardware performance monitor counting completed frame swaps over a $1.000\,\text{s}$ window ($10^8$ clock cycles) to report real-time FPS via interrupt \texttt{int\_pin}.
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{figures/d2(1).png}
+    \caption{Multi-core spatial partitioning into ten $320 \times 24$ horizontal strips, pairing each \texttt{spCORE} with a dedicated BRAM tile and recombining pixels through the $25\,\text{MHz}$ scanline multiplexer.}
+    \label{fig:multicore_tiling}
+\end{figure}
+
+\section{Spatial Partitioning and Contention-Free Writes}
+
+The $320 \times 240$ screen is partitioned along the vertical axis into ten non-overlapping horizontal strips of height $\texttt{TILE\_Y} = 24$ scanlines, summarized in Table~\ref{tab:tile_map}. Core $i$ is wired point-to-point to Tile $i$ (\texttt{pixel\_valid\_sig(i)}, \texttt{pixel\_x\_sig(i)}, \texttt{pixel\_y\_sig(i)}, \texttt{pixel\_color\_sig(i)}, \texttt{pixel\_z\_sig(i)}).
+
+\begin{table}[htbp]
+\centering
+\caption{Vertical coordinate partitioning across the ten compute cores and BRAM tiles.}
+\label{tab:tile_map}
+\small
+\begin{tabular}{cccccc}
+\toprule
+\textbf{Core / Tile} & \textbf{Scanlines ($Y$)} & \textbf{Pixels} & \textbf{Core / Tile} & \textbf{Scanlines ($Y$)} & \textbf{Pixels} \\
+\midrule
+Tile 0 & $0 \dots 23$   & $320 \times 24$ & Tile 5 & $120 \dots 143$ & $320 \times 24$ \\
+Tile 1 & $24 \dots 47$  & $320 \times 24$ & Tile 6 & $144 \dots 167$ & $320 \times 24$ \\
+Tile 2 & $48 \dots 71$  & $320 \times 24$ & Tile 7 & $168 \dots 191$ & $320 \times 24$ \\
+Tile 3 & $72 \dots 95$  & $320 \times 24$ & Tile 8 & $192 \dots 215$ & $320 \times 24$ \\
+Tile 4 & $96 \dots 119$ & $320 \times 24$ & Tile 9 & $216 \dots 239$ & $320 \times 24$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Because every tile resides in its own private BRAM banks, no shared memory bus, crossbar, or write arbiter is required. All ten cores can simultaneously execute depth tests and commit pixels at $100\,\text{MHz}$, raising peak aggregate write bandwidth from $100\,\text{Mpx/s}$ (single-core) to $1.0\,\text{Gpx/s}$ ($10\times$) while also reducing autonomous frame-clear latency by $10\times$ ($76.8\,\mu\text{s}$ vs.\ $768.0\,\mu\text{s}$).
+
+\section{Output Scanline Multiplexer}
+
+During display refresh, \texttt{vga\_struct} broadcasts the global $320 \times 240$ scan coordinates (\texttt{x\_r}, \texttt{y\_r}) to all ten tiles on the $25\,\text{MHz}$ \texttt{pixelclock}. Each tile presents its synchronous BRAM read output \texttt{tile\_data\_r(i)} one \texttt{pixelclock} cycle later.
+
+To match this 1-cycle BRAM read latency and prevent off-by-one scanline artifacts at tile boundaries, \texttt{sp-gpu.vhd} registers the vertical coordinate on \texttt{pixelclock}:
+\[
+    \texttt{y\_r\_reg} \Leftarrow \texttt{y\_r} \quad (\text{on rising edge of \texttt{pixelclock}}).
+\]
+A combinational multiplexer then compares \texttt{y\_r\_reg} against the nine 24-line thresholds ($24, 48, 72, \dots, 216, 240$) to route the active tile's 15-bit RGB555 word \texttt{tile\_data\_r(i)} onto \texttt{data\_r\_int} (outputting black \texttt{0x0000} if $Y \ge 240$). From the perspective of \texttt{vga\_struct}, the tiled array behaves identically to a single contiguous framebuffer.
+
+\section{Per-Tile Clipping in \texttt{spEXEC}}
+
+Primitives dispatched to Core $i$ may partially extend outside Tile $i$'s vertical band (or beyond the $320 \times 240$ screen edges). Each core therefore enforces per-tile bounds inside \texttt{spEXEC} through a dedicated 1-cycle registered pipeline stage (\texttt{pixel\_clip\_proc}) placed immediately after the accelerator output multiplexer (\texttt{pixel\_out\_proc}).
+
+On every $100\,\text{MHz}$ clock cycle, \texttt{pixel\_clip\_proc} computes $y_{\min} = 24 \cdot \texttt{tile\_index}$ and $y_{\max} = y_{\min} + 23$, registers the pixel payload (\texttt{pixel\_x\_o}, \texttt{pixel\_y\_o}, \texttt{pixel\_color\_o}, \texttt{pixel\_z\_o}), and qualifies the write enable:
+\begin{equation}\label{eq:tile_clip}
+    \texttt{pixel\_valid\_o} \Leftarrow \texttt{pixel\_valid\_int} \textit{ and } (0 \le x < 320) \textit{ and } (y_{\min} \le y \le y_{\max}).
+\end{equation}
+Registering this stage breaks the long combinational path from the rasterizer datapaths into the tile address and Z-buffer read logic, enabling $100\,\text{MHz}$ timing closure across all ten cores. Pixels outside the core's assigned horizontal strip have \texttt{pixel\_valid\_o} deasserted and are cleanly discarded before reaching the tile memory (with \texttt{hit\_w} in \texttt{tile.vhd} acting as a second safety guard).
+
+\section{Global Swap Barrier and Lockstep Synchronization}
+
+Because each core receives only the primitives intersecting its horizontal strip, workloads are generally asymmetric: some cores finish their frame earlier than others and reach the broadcast \texttt{SWAP\_BUFFERS} instruction first. Allowing tiles to swap independently would produce torn composite frames mixing old and new scanline bands.
+
+\texttt{sp-gpu.vhd} enforces a global hardware barrier by combining all ten per-core swap request lines with a 10-input AND reduction:
+\begin{equation}\label{eq:swap_barrier}
+    \texttt{fb\_swap\_general} = \bigwedge_{i=0}^{9} \texttt{fb\_swap\_sig}(i).
+\end{equation}
+\texttt{fb\_swap\_general} drives the \texttt{fb\_swap} input of every tile simultaneously. Fast cores stall in \texttt{spEXEC}'s \texttt{swap\_instr} FSM with $\texttt{fb\_swap\_sig}(i) = 1$ until the slowest core finishes rasterizing and asserts its swap request. At that moment, \texttt{fb\_swap\_general} goes high across all ten tiles together.
+
+Lockstep execution across the swap/clear sequence is preserved by two shared signals:
+\begin{itemize}
+    \item \textbf{Synchronized VSYNC switch (\texttt{SW0}):} A single 2-FF synchronizer (\texttt{vsync\_en\_meta} $\to$ \texttt{vsync\_en\_sync}) samples external switch \texttt{SW0} at $100\,\text{MHz}$ and distributes \texttt{vsync\_en\_sync} identically to all ten tiles (and to board LED \texttt{LD0} via \texttt{vsync\_led}).
+    \item \textbf{Shared frame timing:} Every tile observes the same \texttt{v\_sync\_int} pulse and clears exactly $7{,}680$ words in parallel. Consequently, all ten \texttt{swapped\_sig(i)} acknowledgments assert on the exact same clock cycle, allowing \texttt{sp-gpu.vhd} to wire $\texttt{swapped\_general} \Leftarrow \texttt{swapped\_sig}(0)$ directly to \texttt{spANALYZER} for hardware FPS counting.
+\end{itemize}
+In parallel, \texttt{sp-gpu.vhd} synchronizes \texttt{v\_sync\_int} into the $100\,\text{MHz}$ domain and detects its falling edge to emit a single-cycle \texttt{vsync\_pin} interrupt pulse for CPU frame pacing.
+
+\section{Architectural Trade-Off: Tile Locality vs.\ Accelerator Scope}
+
+The horizontal-strip architecture exhibits a well-defined performance trade-off determined by primitive geometry and rasterizer awareness:
+\begin{itemize}
+    \item \textbf{Tile-local workloads (up to $\sim 9\text{--}10\times$ speedup):} When primitives are distributed across distinct horizontal strips (such as tiled triangles in \texttt{bench1\_triangles} or horizontal bands in \texttt{bench3\_mixed\_scene}), the scheduler dispatches each command to only one or two cores. All ten cores rasterize independent geometry in parallel, approaching linear $10\times$ fill-rate scaling.
+    \item \textbf{Full-height cross-tile primitives ($\sim 1.0\times$ speedup):} Tall vertical primitives spanning all ten strips (such as the vertical columns in \texttt{bench4\_mixed\_vertical}) intersect every tile's $Y$-interval and are therefore dispatched to all ten cores. Because the current hardware rasterizers (\texttt{LINE\_ACC}, \texttt{EDGE\_FILL\_TOP\_V2}, \texttt{CIRCLE\_ACC}, \texttt{F\_CIRCLE\_ACC}) are not tile-aware, every core iterates across the primitive's entire bounding box and discards out-of-band pixels only at \texttt{spEXEC}'s output clipping stage. As a result, all ten cores perform duplicate traversal work and finish in roughly the same cycle count as a single core.
+\end{itemize}
+Clamping each accelerator's internal vertical scan bounds ($y_{\text{start}}, y_{\text{end}}$) to $[24i,\, 24i+23]$ inside \texttt{spEXEC} is a direct future optimization that would eliminate redundant out-of-tile iteration and extend multi-core speedup to full-screen primitives as well.

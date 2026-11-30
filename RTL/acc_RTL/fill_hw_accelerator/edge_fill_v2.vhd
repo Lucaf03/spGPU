@@ -64,7 +64,7 @@ begin
         end if;
     end process;
 
-    
+
     data_path : process(clk, rst)
     begin
         if rst = '1' then

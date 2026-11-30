@@ -1,0 +1,157 @@
+\begin{tikzpicture}[
+    >=Stealth,
+    every text node part/.style={align=center},
+    box/.style={draw=black!80, thick, rounded corners=3pt, fill=white, inner sep=5pt, font=\footnotesize},
+    psbox/.style={box, fill=blue!10, draw=blue!70, line width=1.1pt},
+    ipbox/.style={box, fill=emerald!10, draw=emerald!70, line width=1.0pt},
+    clkbox/.style={box, fill=amber!12, draw=amber!80, line width=1.0pt},
+    rstbox/.style={box, fill=accent!10, draw=accent!70, line width=1.0pt},
+    interbox/.style={box, fill=slate!15, draw=slate!80, line width=1.0pt},
+    gpubox/.style={box, fill=indigo!10, draw=indigo!80, line width=1.3pt},
+    extbox/.style={draw=black!90, thick, rounded corners=2pt, fill=gray!25, inner sep=4pt, font=\scriptsize\bfseries},
+    bus/.style={draw=black!75, line width=1.4pt, ->},
+    sig/.style={draw=blue!80!black, thick, ->},
+    clksig/.style={draw=amber!90!black, thick, ->},
+    rstsig/.style={draw=accent!90!black, thick, dashed, ->},
+    intsig/.style={draw=accent!90!black, line width=1.1pt, dashed, ->}
+]
+
+% =============================================================================
+% ROW 0 & 1: EXTERNAL PS PORTS & PROCESSING SYSTEM (PS7)
+% =============================================================================
+\node[extbox, minimum width=4.2cm] (extddr)     at (-8.2, 1.9) {\texttt{DDR} (512 MB DDR3)};
+\node[extbox, minimum width=4.6cm] (extfixedio) at (-2.8, 1.9) {\texttt{FIXED\_IO} (MIO / UART / SD)};
+
+\node[psbox, minimum width=22.8cm, minimum height=2.0cm] (ps7) at (0, 0) {
+    \textbf{\large processing\_system7\_0} \quad \footnotesize(\texttt{xilinx.com:ip:processing\_system7:5.5})\\[3pt]
+    \scriptsize \textbf{Zynq-7000 PS Preset: Digilent PYNQ-Z1} \quad | \quad Dual ARM Cortex-A9 @ 650 MHz\\[1pt]
+    \scriptsize \texttt{M\_AXI\_GP0} (32-bit Master) \quad | \quad \texttt{S\_AXI\_HP0} (64-bit High-Perf Slave) \quad | \quad \texttt{FCLK\_CLK0} (100 MHz) \quad | \quad \texttt{IRQ\_F2P[15:0]} (Fabric IRQs)
+};
+
+\draw[bus, <->] (ps7.north -| extddr.south) -- (extddr.south);
+\draw[bus, <->] (ps7.north -| extfixedio.south) -- (extfixedio.south);
+
+% =============================================================================
+% ROW 2 (y = -3.1): INTERCONNECTS, RESET, AND CLOCKING WIZARD
+% =============================================================================
+\node[interbox, minimum width=4.2cm, minimum height=1.8cm] (gp0intercon) at (-9.2, -3.1) {
+    \textbf{ps7\_0\_axi\_periph}\\[1pt]
+    \scriptsize \texttt{axi\_interconnect:2.1}\\[1pt]
+    \scriptsize 1 SI $\times$ 2 MI (32-bit, \texttt{auto\_pc\_0})
+};
+
+\node[interbox, minimum width=4.2cm, minimum height=1.8cm] (hp0intercon) at (-3.5, -3.1) {
+    \textbf{axi\_mem\_intercon}\\[1pt]
+    \scriptsize \texttt{axi\_interconnect:2.1}\\[1pt]
+    \scriptsize 1 SI $\times$ 1 MI (64-bit, \texttt{auto\_pc\_1})
+};
+
+\node[rstbox, minimum width=5.0cm, minimum height=1.8cm] (procrst) at (2.4, -3.1) {
+    \textbf{rst\_ps7\_0\_100M} \scriptsize(\texttt{proc\_sys\_reset})\\[1pt]
+    \scriptsize \texttt{slowest\_sync\_clk} $\leftarrow$ \texttt{clk\_100}\\[1pt]
+    \scriptsize \texttt{ext\_reset\_in} $\leftarrow$ \texttt{FCLK\_RESET0\_N}\\[1pt]
+    \scriptsize \texttt{peripheral\_aresetn} / \texttt{peripheral\_reset}
+};
+
+\node[clkbox, minimum width=5.0cm, minimum height=1.8cm] (clkwiz) at (8.8, -3.1) {
+    \textbf{clk\_wiz\_0} \quad \scriptsize(\texttt{clk\_wiz:6.0})\\[1pt]
+    \scriptsize \textbf{MMCM} $\leftarrow$ \texttt{FCLK\_CLK0} (100 MHz)\\[1pt]
+    \scriptsize \texttt{clk\_100}: \textbf{100 MHz} (PL / AXI / GPU)\\[1pt]
+    \scriptsize \texttt{clk\_25}: \textbf{25 MHz} \quad | \quad \texttt{clk\_125}: \textbf{125 MHz}
+};
+
+% Connections between PS7 and Row 2
+\draw[bus]    (ps7.south -| gp0intercon.north) -- node[right, font=\tiny] {\texttt{M\_AXI\_GP0}} (gp0intercon.north);
+\draw[bus]    (hp0intercon.north) -- node[right, font=\tiny] {\texttt{S\_AXI\_HP0}} (ps7.south -| hp0intercon.north);
+\draw[rstsig] (ps7.south -| procrst.north) -- node[right, font=\tiny] {\texttt{FCLK\_RESET0\_N}} (procrst.north);
+\draw[clksig] (ps7.south -| clkwiz.north) -- node[right, font=\tiny] {\texttt{FCLK\_CLK0} (100M)} (clkwiz.north);
+\draw[clksig] (clkwiz.west) -- node[above, font=\tiny] {\texttt{clk\_100}} (procrst.east);
+
+% =============================================================================
+% ROW 3 (y = -6.7): GPIO, CONCAT, AXI DMA, AXIS BRIDGE, CORE HALT TIE-OFF
+% =============================================================================
+\node[ipbox, minimum width=3.7cm, minimum height=1.95cm] (axigpio) at (-9.45, -6.7) {
+    \textbf{axi\_gpio\_0}\\[1pt]
+    \scriptsize Addr: \texttt{0x4120\_0000}\\[1pt]
+    \scriptsize Ch1 Input Only\\[1pt]
+    \scriptsize Width: \textbf{10 bits}\\[1pt]
+    \scriptsize Live FPS Readout
+};
+
+\node[box, fill=amber!15, draw=amber!80, minimum width=2.9cm, minimum height=1.6cm] (xlconcat) at (-5.2, -6.7) {
+    \textbf{xlconcat\_0}\\[1pt]
+    \scriptsize \texttt{In0}: IRQ 61 (FPS)\\[1pt]
+    \scriptsize \texttt{In1}: IRQ 62 (VSYNC)
+};
+
+\node[ipbox, minimum width=5.0cm, minimum height=1.95cm] (axidma) at (0.0, -6.7) {
+    \textbf{axi\_dma\_0} \quad \scriptsize(\texttt{axi\_dma:7.1})\\[1pt]
+    \scriptsize Addr: \texttt{0x4040\_0000} (64K)\\[1pt]
+    \scriptsize \textbf{Simple Mode MM2S} (No SG/S2MM)\\[1pt]
+    \scriptsize Stream Width: \textbf{64 bits}
+};
+
+\node[ipbox, fill=emerald!15, minimum width=4.0cm, minimum height=1.95cm] (axisbridge) at (5.8, -6.7) {
+    \textbf{myaxistream\_0}\\[1pt]
+    \scriptsize \texttt{myaxistream\_v1.0} (2-state)\\[1pt]
+    \scriptsize 64-bit \texttt{S\_AXIS} Bridge\\[1pt]
+    \scriptsize \texttt{ready\_enb} $\leftrightarrow$ \texttt{TREADY}
+};
+
+\node[box, fill=gray!15, minimum width=2.5cm, minimum height=1.6cm] (corehalt) at (10.1, -6.7) {
+    \textbf{Tie-Off \texttt{'0'}}\\[1pt]
+    \scriptsize \texttt{core\_halt = '0'}\\[1pt]
+    \scriptsize (All cores active)
+};
+
+% Row 2 <-> Row 3 routing
+\draw[bus] (gp0intercon.240) -- node[left, font=\tiny] {\texttt{M01\_AXI}} (axigpio.north -| gp0intercon.240);
+\draw[bus] (gp0intercon.305) -- ++(0,-0.65) -| node[pos=0.22, above, font=\tiny] {\texttt{M00\_AXI}} (axidma.135);
+\draw[bus] (axidma.105) -- ++(0,0.55) -| node[pos=0.78, right, font=\tiny] {\texttt{M\_AXI\_MM2S}} (hp0intercon.south);
+\draw[bus] (axidma.east) -- node[above, font=\tiny] {\texttt{M\_AXIS}} (axisbridge.west);
+
+% Interrupt vector from xlconcat_0 straight up through wide clear channel (x = -6.35) to PS7
+\draw[intsig] (xlconcat.north) -- ++(0,0.6) -| node[pos=0.90, right, font=\tiny] {\texttt{IRQ\_F2P[1:0]}} (-6.35, -1.0);
+
+% =============================================================================
+% ROW 4 (y = -10.5): CUSTOM GPU TOP MODULE (spgpu_0)
+% =============================================================================
+\node[gpubox, minimum width=22.8cm, minimum height=2.55cm] (spgpu) at (0, -10.5) {
+    \textbf{\large spgpu\_0} \quad \footnotesize(\textbf{RTL Module Reference:} \texttt{spgpu} in \texttt{RTL/sp-gpu.vhd} --- \textbf{0 DSPs})\\[2pt]
+    \footnotesize \textbf{Multicore (\texttt{spGPU}):} 10$\times$ spCORE + 10$\times$ Tile BRAM/Z-RAM + \texttt{spScheduler} (\textbf{86.5 SoC BRAMs})\\[1pt]
+    \footnotesize \textbf{Single-Core (\texttt{spGPUs}):} 1$\times$ spCORE + Full-Screen $320\times 240$ BRAM/Z-RAM (\textbf{88.5 SoC BRAMs})\\[2pt]
+    \scriptsize \textbf{Clocks (\texttt{clk\_wiz\_0}):} \texttt{clk} (\texttt{clk\_100}), \texttt{pixelclock} (\texttt{clk\_25}), \texttt{serialclock} (\texttt{clk\_125}) \quad | \quad \textbf{Reset:} \texttt{rst} (Active-HIGH)\\[1pt]
+    \scriptsize \textbf{Bridge:} \texttt{instr\_req} $\to$ \texttt{ready\_enb}, \texttt{instr\_valid}, \texttt{instr\_word[63:0]} \quad | \quad \textbf{VSYNC Switch:} \texttt{vsync\_en} (SW0), \texttt{vsync\_led} (LD0)
+};
+
+% Row 3 <-> spgpu_0 connections
+\draw[bus]    (spgpu.north -| axigpio.south)      -- node[left, font=\tiny]  {\texttt{fps[9:0]}}        (axigpio.south);
+\draw[intsig] (spgpu.north -| xlconcat.230)       -- node[left, font=\tiny]  {\texttt{int\_pin}}        (xlconcat.230);
+\draw[intsig] (spgpu.north -| xlconcat.310)       -- node[right, font=\tiny] {\texttt{vsync\_pin}}      (xlconcat.310);
+\draw[sig]    (spgpu.north -| axisbridge.220)     -- node[left, font=\tiny]  {\texttt{instr\_req}}      (axisbridge.220);
+\draw[sig]    (axisbridge.270)                    -- node[left, font=\tiny]  {\texttt{valid}}           (spgpu.north -| axisbridge.270);
+\draw[bus]    (axisbridge.320)                    -- node[right, font=\tiny] {\texttt{instr\_word}}     (spgpu.north -| axisbridge.320);
+\draw[sig]    (corehalt.south)                    -- node[right, font=\tiny] {\texttt{core\_halt='0'}}  (spgpu.north -| corehalt.south);
+
+% Reset & Video Clocks routed cleanly through open channels into spgpu_0
+\draw[rstsig] (procrst.290) -- node[pos=0.80, left, font=\tiny] {\texttt{peripheral\_reset} (HIGH)} (spgpu.north -| procrst.290);
+\draw[clksig] (clkwiz.250)  -- node[pos=0.80, left, font=\tiny] {\texttt{100M / 25M / 125M}} (spgpu.north -| clkwiz.250);
+
+% =============================================================================
+% ROW 5 (y = -13.2): EXTERNAL PHYSICAL HDMI TX & VSYNC SWITCH/LED PORTS
+% =============================================================================
+\node[extbox, minimum width=15.4cm, minimum height=1.2cm] (hdmiports) at (-3.7, -13.2) {
+    \textbf{External HDMI TX Differential Ports (\texttt{PYNQ-Z1\_C.xdc}, Bank 35 \texttt{TMDS\_33})}\\[2pt]
+    \texttt{clk\_p\_0} (L16), \texttt{clk\_n\_0} (L17) \quad | \quad \texttt{data\_p\_0[2:0]} (K17, K19, J18), \texttt{data\_n\_0[2:0]} (K18, J19, H18)
+};
+
+\node[extbox, fill=amber!18, draw=amber!80!black, minimum width=6.8cm, minimum height=1.2cm] (vsyncports) at (8.0, -13.2) {
+    \textbf{External VSYNC Control (\texttt{LVCMOS33})}\\[2pt]
+    \texttt{vsync\_en\_0} (SW0, Pin M20) \quad | \quad \texttt{vsync\_led\_0} (LD0, Pin R14)
+};
+
+\draw[bus] (spgpu.south -| hdmiports.north) -- node[right, font=\tiny] {\texttt{clk\_p/n}, \texttt{data\_p/n[2:0]}} (hdmiports.north);
+\draw[sig] ([xshift=-1.4cm]vsyncports.north) -- node[left, font=\tiny] {\texttt{vsync\_en}} ([xshift=-1.4cm]vsyncports.north |- spgpu.south);
+\draw[sig] ([xshift=1.4cm]vsyncports.north |- spgpu.south) -- node[right, font=\tiny] {\texttt{vsync\_led}} ([xshift=1.4cm]vsyncports.north);
+
+\end{tikzpicture}

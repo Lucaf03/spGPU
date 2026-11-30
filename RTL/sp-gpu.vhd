@@ -53,7 +53,30 @@ end entity;
 
 architecture structural of spgpu is 
 
-    -- Scheduler Component for dynamic instruction dispatching 
+    attribute X_INTERFACE_INFO      : string;
+    attribute X_INTERFACE_PARAMETER : string;
+    attribute X_INTERFACE_IGNORE    : string;
+
+    attribute X_INTERFACE_INFO of clk              : signal is "xilinx.com:signal:clock:1.0 clk CLK";
+    attribute X_INTERFACE_PARAMETER of clk         : signal is "ASSOCIATED_RESET rst, FREQ_HZ 100000000";
+    attribute X_INTERFACE_INFO of rst              : signal is "xilinx.com:signal:reset:1.0 rst RST";
+    attribute X_INTERFACE_PARAMETER of rst         : signal is "POLARITY ACTIVE_HIGH";
+    attribute X_INTERFACE_INFO of pixelclock       : signal is "xilinx.com:signal:clock:1.0 pixelclock CLK";
+    attribute X_INTERFACE_PARAMETER of pixelclock  : signal is "FREQ_HZ 25000000";
+    attribute X_INTERFACE_INFO of serialclock      : signal is "xilinx.com:signal:clock:1.0 serialclock CLK";
+    attribute X_INTERFACE_PARAMETER of serialclock : signal is "FREQ_HZ 125000000";
+    attribute X_INTERFACE_INFO of int_pin          : signal is "xilinx.com:signal:interrupt:1.0 int_pin INTERRUPT";
+    attribute X_INTERFACE_PARAMETER of int_pin     : signal is "SENSITIVITY EDGE_RISING";
+    attribute X_INTERFACE_INFO of vsync_pin        : signal is "xilinx.com:signal:interrupt:1.0 vsync_pin INTERRUPT";
+    attribute X_INTERFACE_PARAMETER of vsync_pin   : signal is "SENSITIVITY EDGE_RISING";
+    attribute X_INTERFACE_IGNORE of clk_p          : signal is "TRUE";
+    attribute X_INTERFACE_IGNORE of clk_n          : signal is "TRUE";
+
+    -- =========================================================================
+    -- COMPONENT DECLARATIONS
+    -- =========================================================================
+    
+    -- Scheduler Component for dynamic instruction dispatching (Non-SIMD)
     component spScheduler is
     generic(
         INSTR_LENGTH   : integer := 64;
@@ -104,6 +127,7 @@ architecture structural of spgpu is
         enb          : in std_logic;
         x_w, y_w     : in std_logic_vector(VIDEO_PIXEL-1 downto 0);
         data_w       : in std_logic_vector(14 downto 0);
+        bg_color     : in std_logic_vector(14 downto 0);
         z_w          : in std_logic_vector(N_Z-1 downto 0);
         fb_swap      : in std_logic;
         v_sync       : in std_logic;
@@ -139,6 +163,7 @@ architecture structural of spgpu is
         pixel_x_o        : out std_logic_vector(N_pixel-1 downto 0);
         pixel_y_o        : out std_logic_vector(N_pixel-1 downto 0);
         pixel_color_o    : out std_logic_vector(N_color-1 downto 0);
+        bg_color_o       : out std_logic_vector(N_color-1 downto 0);
         pixel_z_o        : out std_logic_vector(N_z-1 downto 0)
     );
     end component;
@@ -168,7 +193,10 @@ architecture structural of spgpu is
         data_n, data_p : out std_logic_vector(2 downto 0)
     );
     end component;
-
+    -- =========================================================================
+    -- INTERNAL SIGNALS
+    -- =========================================================================
+    
     -- Scheduler bus signals
     signal instr_word_axi_sig : std_logic_vector(INSTR_LENGTH-1 downto 0);
     signal fifo_out_core_sig  : sch_instr;
@@ -184,6 +212,7 @@ architecture structural of spgpu is
 
     type color_array is array (0 to N_cores-1) of std_logic_vector(N_color-1 downto 0);
     signal pixel_color_sig : color_array;
+    signal bg_color_sig    : color_array;
 
     type z_array is array (0 to N_cores-1) of std_logic_vector(N_z-1 downto 0);
     signal pixel_z_sig : z_array;
@@ -201,18 +230,22 @@ architecture structural of spgpu is
     signal data_r_int               : std_logic_vector(N_color-1 downto 0);
     signal v_sync_int           :  std_logic;
 
+    -- Sincronizzatore e generatore di impulso per VSYNC interrupt
     signal vsync_meta    : std_logic := '1';
     signal vsync_sync    : std_logic := '1';
     signal vsync_sync_d  : std_logic := '1';
     signal vsync_pulse   : std_logic := '0';
 
+    -- Sincronizzatore 2-FF per switch fisico SW0 (vsync_en) condiviso tra tutte le 10 tile
     signal vsync_en_meta : std_logic := '1';
     signal vsync_en_sync : std_logic := '1';
 
 begin
 
+    -- 64-bit instruction assembly for Scheduler
     instr_word_axi_sig <= instr_word;
 
+    -- Synchronous register for display Y coordinate
     process(pixelclock)
     begin
         if rising_edge(pixelclock) then
@@ -220,7 +253,9 @@ begin
         end if;
     end process;
 
-
+    -- =========================================================================
+    -- SCHEDULER INSTANTIATION
+    -- =========================================================================
     SCHEDULER_INST : spScheduler
     generic map(
         INSTR_LENGTH => INSTR_LENGTH,
@@ -243,7 +278,9 @@ begin
         instr_req_sc    => instr_req            -- Main request signal to top interface
     );
 
-
+    -- =========================================================================
+    -- ANALYZER INSTANTIATION
+    -- =========================================================================
     ANALYZER : spANALYZER 
     generic map(
       CLK_CNT  => CLK_CNT,
@@ -258,7 +295,9 @@ begin
       fps     => fps
     );
 
-
+    -- =========================================================================
+    -- CORE & TILE GENERATION
+    -- =========================================================================
     GEN_CORES_TILES: for i in 0 to N_cores-1 generate
         
         core_inst : spCORE
@@ -287,6 +326,7 @@ begin
             pixel_x_o         => pixel_x_sig(i),
             pixel_y_o         => pixel_y_sig(i),
             pixel_color_o     => pixel_color_sig(i),
+            bg_color_o        => bg_color_sig(i),
             pixel_z_o         => pixel_z_sig(i)
         );
 
@@ -305,6 +345,7 @@ begin
             x_w         => pixel_x_sig(i),
             y_w         => pixel_y_sig(i),
             data_w      => pixel_color_sig(i),
+            bg_color    => bg_color_sig(i),
             z_w         => pixel_z_sig(i),
             fb_swap     => fb_swap_general,
             v_sync      => v_sync_int,
@@ -344,11 +385,13 @@ begin
         data_n => data_n,
         data_p => data_p
     );
-
+    -- =========================================================================
+    -- OUTPUT MUX FOR DISPLAY SCANNING
+    -- =========================================================================
     process(y_r_reg, tile_data_r)
         variable y_int : integer;
     begin
-        y_int := to_integer(unsigned(y_r_reg)); 
+        y_int := to_integer(unsigned(y_r_reg)); --MODIFICATO Y_REG IN TEST4
 
         if y_int < 24 then
             data_r_int <= tile_data_r(0);

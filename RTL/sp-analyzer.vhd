@@ -28,6 +28,7 @@ begin
 	fps <= fps_int_reg;
 	one_sec_elapsed <= '1' when unsigned(sync_vector) = to_unsigned(TC_VALUE, CLK_CNT) else '0';
 
+	-- Contatore per il timing di 1 secondo
 	time_cnt_proc : process(clk, rst)
 	begin
 		if rst = '1' then
@@ -41,6 +42,7 @@ begin
 		end if;
 	end process time_cnt_proc;
 
+	-- Contatore dei frame (swap)
 	swap_cnt_proc: process(clk, rst)
 	begin
 		if rst = '1' then
@@ -60,6 +62,7 @@ begin
 		end if;
 	end process swap_cnt_proc;
 
+	-- Registro di uscita FPS e generazione impulso interrupt ogni secondo
 	out_reg : process(clk, rst)
 	begin
 		if rst = '1' then
@@ -68,7 +71,7 @@ begin
 		elsif rising_edge(clk) then
 			if one_sec_elapsed = '1' then
 				fps_int_reg <= swap_vector;
-				int_pin     <= '1'; 
+				int_pin     <= '1'; -- Impulso ogni secondo per triggerare la stampa FPS
 			else
 				int_pin     <= '0';
 			end if;

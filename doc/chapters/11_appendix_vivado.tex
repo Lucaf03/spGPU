@@ -1,0 +1,315 @@
+\chapter{Vivado 2023.1 Project Setup Tutorial}
+\label{app:vivado}
+
+This appendix provides a step-by-step guide to creating, configuring, synthesizing, and exporting the complete \textbf{spGPU} hardware platform in AMD Xilinx Vivado~2023.1 for the Digilent PYNQ-Z1 board. Because both the 10-core multicore (\texttt{spGPU}) and single-core (\texttt{spGPUs}) variants expose the exact same top-level \texttt{spgpu} entity ports, the block design (\texttt{design\_1.bd}), address map, and physical constraints (\texttt{PYNQ-Z1\_C.xdc}) are identical for both builds; only the RTL source file set differs.
+
+% =============================================================================
+\section{Prerequisites and Board Preset Installation}
+\label{sec:app_prereq}
+% =============================================================================
+
+\begin{itemize}
+    \item \textbf{Toolchain}: AMD Xilinx Vivado~2023.1 (tested on Linux 64-bit).
+    \item \textbf{Target Board}: Digilent PYNQ-Z1 Rev~C (\texttt{xc7z020clg400-1}).
+    \item \textbf{Board Preset}: \texttt{www.digilentinc.com:pynq-z1:part0:1.0}.
+\end{itemize}
+
+If the PYNQ-Z1 board files are not yet installed in Vivado, run the following commands in the Vivado Tcl Console:
+\begin{lstlisting}[style=tclstyle]
+xhub::refresh_catalog [xhub::get_xstores *]
+xhub::install [xhub::get_xitems *pynq-z1*]
+get_board_parts *pynq-z1*
+# Expected output: www.digilentinc.com:pynq-z1:part0:1.0
+\end{lstlisting}
+
+% =============================================================================
+\section{Step 1: Project Creation}
+\label{sec:app_project}
+% =============================================================================
+
+\begin{enumerate}
+    \item Launch Vivado~2023.1 and click \textbf{Create Project}.
+    \item Set \textbf{Project name} to \texttt{spGPU} and choose the project directory (e.g., \path{<repo>/fpga} with \textit{Create project subdirectory} unchecked so \texttt{spGPU.xpr} sits directly in \texttt{fpga/}).
+    \item Select \textbf{RTL Project} and check \textbf{Do not specify sources at this time}.
+    \item In \textbf{Default Part}, open the \textbf{Boards} tab, search for \texttt{pynq-z1}, and select \textbf{PYNQ-Z1} (\texttt{www.digilentinc.com:pynq-z1:part0:1.0}, part \texttt{xc7z020clg400-1}). Click \textbf{Finish}.
+    \item Open \textbf{Settings $\to$ General} and set \textbf{Target language} to \texttt{VHDL} and \textbf{Simulator language} to \texttt{Mixed}.
+\end{enumerate}
+
+% =============================================================================
+\section{Step 2: Adding VHDL-93 RTL Sources and Custom IP}
+\label{sec:app_sources}
+% =============================================================================
+
+\subsection{Synthesizable RTL File List (Multicore vs.\ Single-Core)}
+Click \textbf{Add Sources $\to$ Add or create design sources $\to$ Add Files} (keep \textbf{Copy sources into project} unchecked) and add the synthesizable VHDL files listed in Table~\ref{tab:app_rtl_files}:
+\begin{itemize}
+    \item \textbf{10-Core Multicore (\texttt{spGPU})}: \textbf{20 files} (17 shared files + \texttt{tile.vhd} + 2 scheduler files).
+    \item \textbf{Single-Core (\texttt{spGPUs})}: \textbf{18 files} (17 shared files + \texttt{frame\_buffer.vhd}).
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.08}
+\caption{Synthesizable VHDL-93 RTL Files in \texttt{sources\_1} (Multicore: 20 files; Single-Core: 18 files)}
+\label{tab:app_rtl_files}
+\begin{tabularx}{\textwidth}{@{}l l l X@{}}
+\toprule
+\textbf{Variant} & \textbf{Subsystem} & \textbf{Path Relative to \texttt{RTL/}} & \textbf{Entity / Role} \\
+\midrule
+\multirow{20}{*}{\textbf{Shared (17)}}
+& Package & \texttt{sp-pkg.vhd} & \texttt{spPKG}: types, opcodes, constants. \\
+& \multirow{9}{*}{Accelerators}
+  & \texttt{acc\_RTL/circle\_hw\_accelerator/} & \\
+& & \quad\texttt{empty\_circle/circle\_acc.vhd} & \texttt{circle\_acc}: midpoint circle. \\
+& & \quad\texttt{filled\_circle/filled\_circle\_acc.vhd} & \texttt{filled\_circle\_acc}: filled disc. \\
+& & \texttt{acc\_RTL/fill\_hw\_accelerator/} & \\
+& & \quad\texttt{minmax.vhd} & \texttt{minmax}: 3-vertex bounding box. \\
+& & \quad\texttt{edge\_fill\_v2.vhd} & \texttt{edge\_fill\_v2}: edge evaluator. \\
+& & \quad\texttt{edge\_fill\_top\_v2.vhd} & \texttt{edge\_fill\_top\_v2}: triangle fill. \\
+& & \texttt{acc\_RTL/line\_hw\_accelerator/} & \\
+& & \quad\texttt{line\_acc.vhd} & \texttt{line\_acc}: Bresenham line. \\
+& \multirow{5}{*}{HDMI TX}
+  & \texttt{HDMI\_interface/counter\_pixel.vhd} & \texttt{counter\_pixel}: VGA timing. \\
+& & \texttt{HDMI\_interface/tmds\_encoder.vhd} & \texttt{tmds\_encoder}: 8b/10b encoder. \\
+& & \texttt{HDMI\_interface/serializer.vhd} & \texttt{serializer}: 5:1 DDR \texttt{OSERDESE2}. \\
+& & \texttt{HDMI\_interface/vga\_to\_hdmi.vhd} & \texttt{vga\_to\_hdmi}: 3-channel TMDS. \\
+& & \texttt{HDMI\_interface/vga\_struct.vhd} & \texttt{vga\_struct}: $2\times$ upscaler + HDMI. \\
+& \multirow{5}{*}{Core \& Top}
+  & \texttt{sp-analyzer.vhd} & \texttt{spANALYZER}: 1 Hz FPS counter. \\
+& & \texttt{sp-pipe.vhd} & \texttt{spPIPE}: decode \& control FSM. \\
+& & \texttt{sp-exec.vhd} & \texttt{spEXEC}: acc mux + clipping. \\
+& & \texttt{sp-core.vhd} & \texttt{spCORE}: compute core top. \\
+& & \texttt{sp-gpu.vhd} & \texttt{spgpu}: top-level GPU entity. \\
+\midrule
+\multirow{3}{*}{\textbf{MC Only (+3)}}
+& Tile Memory & \texttt{frameBuffer/tile.vhd} & \texttt{tile}: $320\times 24$ BRAM + ZRAM. \\
+& \multirow{2}{*}{Scheduler}
+  & \texttt{scheduler/scheduler\_FIFO.vhd} & \texttt{scheduler\_FIFO}: $15\times 64$-bit FIFO. \\
+& & \texttt{scheduler/sp-scheduler.vhd} & \texttt{spScheduler}: dynamic router. \\
+\midrule
+\textbf{SC Only (+1)}
+& Framebuffer & \texttt{frameBuffer/frame\_buffer.vhd} & \texttt{frame\_buffer}: $320\times 240$ BRAM + ZRAM. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{tcolorbox}[colback=amber!5!white, colframe=amber!80!black, title=\textbf{Source Set Rules (VHDL-93 \& Testbenches)}]
+\begin{itemize}
+    \item \textbf{Exclude testbenches}: Never add simulation testbenches (\texttt{RTL/tb/*} or \texttt{tb/*}) to \texttt{sources\_1}; keep them exclusively in \texttt{sim\_1}.
+    \item \textbf{Keep standard VHDL-93}: Leave all files in \texttt{sources\_1} as standard \textbf{VHDL} (do not switch to \texttt{VHDL 2008}), otherwise Vivado IP Integrator cannot instantiate \texttt{spgpu} via \textbf{Add Module...}.
+\end{itemize}
+\end{tcolorbox}
+
+\subsection{Registering the Custom IP Repository (\texttt{myaxistream\_1\_0})}
+Open \textbf{Settings $\to$ IP $\to$ Repository}, click \textbf{+}, and add the directory containing \texttt{myaxistream\_1\_0} (e.g., \path{<repo>} or \path{<repo>/myaxistream_1_0}). Verify that Vivado detects \texttt{myaxistream\_v1.0} (\path{xilinx.com:user:myaxistream:1.0}), which provides the 64-bit AXI4-Stream slave bridge.
+
+% =============================================================================
+\section{Step 3: Creating the Block Design (\texttt{design\_1.bd})}
+\label{sec:app_bd}
+% =============================================================================
+
+Click \textbf{Create Block Design}, name it \texttt{design\_1}, and instantiate every IP block shown in Figure~\ref{fig:vivado_bd} with the exact parameters listed below.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{\input{figures/fig_vivado_bd}}
+\caption{Complete Vivado 2023.1 Block Design (\texttt{design\_1.bd}) Shared by Multicore and Single-Core spGPU}
+\label{fig:vivado_bd}
+\end{figure}
+
+\subsection{IP Block Configuration}
+
+\begin{enumerate}
+    \item \textbf{\texttt{processing\_system7\_0}} (\path{xilinx.com:ip:processing_system7:5.5}):
+    Add IP and run \textbf{Block Automation} with \textbf{Apply Board Preset} enabled (configures 650~MHz dual Cortex-A9, 512~MB DDR3, MIO, UART0, SDIO0, and external \texttt{DDR}/\texttt{FIXED\_IO} ports). Double-click the block and set:
+    \begin{itemize}
+        \item \textbf{PS-PL Configuration $\to$ GP Master AXI Interface}: Enable \texttt{M\_AXI\_GP0} (32-bit).
+        \item \textbf{PS-PL Configuration $\to$ HP Slave AXI Interface}: Enable \texttt{S\_AXI\_HP0}, Data Width = \textbf{64} (\texttt{PCW\_S\_AXI\_HP0\_DATA\_WIDTH = 64}).
+        \item \textbf{Clock Configuration $\to$ PL Fabric Clocks}: Enable \texttt{FCLK\_CLK0} = \textbf{100.000~MHz} (\texttt{PCW\_FPGA0\_PERIPHERAL\_FREQMHZ = 100}) with \texttt{FCLK\_RESET0\_N} enabled.
+        \item \textbf{Interrupts $\to$ Fabric Interrupts}: Enable \texttt{IRQ\_F2P[15:0]} in \textbf{DIRECT} mode (\texttt{PCW\_IRQ\_F2P\_INTR = 1}).
+    \end{itemize}
+
+    \item \textbf{\texttt{clk\_wiz\_0}} (\path{xilinx.com:ip:clk_wiz:6.0}):
+    Configure as an \textbf{MMCM} driven by \texttt{clk\_in1} = \textbf{100.000~MHz} (\texttt{FCLK\_CLK0}), with \textbf{3 output clocks} (\texttt{NUM\_OUT\_CLKS = 3}):
+    \begin{itemize}
+        \item \texttt{clk\_out1} renamed to \textbf{\texttt{clk\_100}}: \textbf{100.000~MHz} (drives all PL AXI buses, DMA, bridge, reset, and GPU core clock).
+        \item \texttt{clk\_out2} renamed to \textbf{\texttt{clk\_25}}: \textbf{25.000~MHz} (\texttt{MMCM\_CLKOUT1\_DIVIDE = 40}, pixel clock).
+        \item \texttt{clk\_out3} renamed to \textbf{\texttt{clk\_125}}: \textbf{125.000~MHz} (\texttt{MMCM\_CLKOUT2\_DIVIDE = 8}, 5:1 DDR TMDS serial clock).
+        \item Uncheck \textbf{reset} (\texttt{USE\_RESET = false}) and \textbf{locked} (\texttt{USE\_LOCKED = false}).
+    \end{itemize}
+
+    \item \textbf{\texttt{rst\_ps7\_0\_100M}} (\path{xilinx.com:ip:proc_sys_reset:5.0}):
+    Keep default parameters. Connect \texttt{slowest\_sync\_clk} $\leftarrow$ \texttt{clk\_wiz\_0/clk\_100} and \texttt{ext\_reset\_in} $\leftarrow$ \texttt{processing\_system7\_0/FCLK\_RESET0\_N}. Use Active-LOW \texttt{peripheral\_aresetn} for all AXI IPs/interconnects and Active-HIGH \texttt{peripheral\_reset} for \texttt{spgpu\_0/rst}.
+
+    \item \textbf{\texttt{axi\_dma\_0}} (\path{xilinx.com:ip:axi_dma:7.1}):
+    Retain the instance name \texttt{axi\_dma\_0} so Vitis exports \texttt{XPAR\_AXIDMA\_0\_BASEADDR}:
+    \begin{itemize}
+        \item \textbf{Enable Scatter Gather Engine}: \textbf{Unchecked} (\texttt{c\_include\_sg = 0}, Simple Direct Register Mode).
+        \item \textbf{Enable Read Channel (MM2S)}: \textbf{Checked}, \textbf{Stream Data Width = 64} (\path{c_m_axis_mm2s_tdata_width = 64}); keep defaults for Max Burst Size (8), Buffer Length Register Width (14), and DRE (disabled).
+        \item \textbf{Enable Write Channel (S2MM)}: \textbf{Unchecked} (\texttt{c\_include\_s2mm = 0}).
+    \end{itemize}
+
+    \item \textbf{\texttt{myaxistream\_0}} (\path{xilinx.com:user:myaxistream:1.0}):
+    Instantiate with default 64-bit \texttt{S\_AXIS} width. Connects \texttt{axi\_dma\_0/M\_AXIS\_MM2S} to the \texttt{spgpu\_0} instruction interface.
+
+    \item \textbf{\texttt{spgpu\_0}} (\path{xilinx.com:module_ref:spgpu:1.0}):
+    Right-click the block design canvas $\to$ \textbf{Add Module...} $\to$ select \texttt{spgpu} (\texttt{RTL/sp-gpu.vhd}). Leave all generics at defaults (MC: \texttt{N\_cores=10}, \texttt{FIFO\_DEPTH=15}, \texttt{TILE\_X=320}, \texttt{TILE\_Y=24}, \texttt{INSTR\_LENGTH=64}; SC: \texttt{VIDEO\_X\_G=320}, \texttt{VIDEO\_Y\_G=240}, \texttt{INSTR\_LENGTH=64}). Leave \texttt{core\_halt} tied low (\texttt{'0'}).
+
+    \item \textbf{\texttt{axi\_gpio\_0}} (\path{xilinx.com:ip:axi_gpio:2.0}):
+    Single channel, \textbf{All Inputs} (\texttt{C\_ALL\_INPUTS = 1}), \textbf{GPIO Width = 10} (\texttt{C\_GPIO\_WIDTH = 10}). Connect \texttt{spgpu\_0/fps[9:0]} to \texttt{gpio\_io\_i[9:0]}.
+
+    \item \textbf{\texttt{xlconcat\_0}} (\path{xilinx.com:ip:xlconcat:2.1}):
+    \textbf{Number of Ports = 2}. Strict order required by the bare-metal GIC handlers:
+    \begin{itemize}
+        \item \texttt{In0} $\leftarrow$ \texttt{spgpu\_0/int\_pin} (1~Hz \texttt{spANALYZER} tick $\to$ GIC IRQ~61).
+        \item \texttt{In1} $\leftarrow$ \texttt{spgpu\_0/vsync\_pin} (60~Hz VSYNC pulse $\to$ GIC IRQ~62).
+    \end{itemize}
+
+    \item \textbf{\texttt{ps7\_0\_axi\_periph}} (\path{xilinx.com:ip:axi_interconnect:2.1}, \texttt{NUM\_MI = 2}):
+    Created via Connection Automation (or manually) to bridge \texttt{PS7/M\_AXI\_GP0} (AXI3) through \texttt{auto\_pc\_0} (AXI3 $\to$ AXI4-Lite) and \texttt{xbar} to \texttt{axi\_dma\_0/S\_AXI\_LITE} (\texttt{M00\_AXI}) and \texttt{axi\_gpio\_0/S\_AXI} (\texttt{M01\_AXI}).
+
+    \item \textbf{\texttt{axi\_mem\_intercon}} (\path{xilinx.com:ip:axi_interconnect:2.1}, \texttt{NUM\_MI = 1}):
+    Bridges 64-bit \texttt{axi\_dma\_0/M\_AXI\_MM2S} (AXI4) through \texttt{auto\_pc\_1} (AXI4 $\to$ AXI3) to \texttt{PS7/S\_AXI\_HP0}.
+\end{enumerate}
+
+\subsection{External Ports and Net Connections}
+Right-click the six external pins on \texttt{spgpu\_0} (\texttt{clk\_p}, \texttt{clk\_n}, \texttt{data\_p[2:0]}, \texttt{data\_n[2:0]}, \texttt{vsync\_en}, and \texttt{vsync\_led}) and select \textbf{Make External}. Vivado creates top-level ports \texttt{clk\_p\_0}, \texttt{clk\_n\_0}, \texttt{data\_p\_0[2:0]}, \texttt{data\_n\_0[2:0]}, \texttt{vsync\_en\_0}, and \texttt{vsync\_led\_0}. Table~\ref{tab:app_nets} lists all block design connections.
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{1.05}
+\caption{Complete Block Design Net and Interface Connection Table (\texttt{design\_1.bd})}
+\label{tab:app_nets}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l l p{4.2cm}@{}}
+\toprule
+\textbf{Group} & \textbf{Source Pin / Interface} & \textbf{Destination Pin / Interface} & \textbf{Notes / Width} \\
+\midrule
+\multirow{3}{*}{\textbf{AXI Control}}
+& \texttt{processing\_system7\_0/M\_AXI\_GP0} & \texttt{ps7\_0\_axi\_periph/S00\_AXI} & 32-bit AXI3 master. \\
+& \texttt{ps7\_0\_axi\_periph/M00\_AXI} & \texttt{axi\_dma\_0/S\_AXI\_LITE} & DMA register interface. \\
+& \texttt{ps7\_0\_axi\_periph/M01\_AXI} & \texttt{axi\_gpio\_0/S\_AXI} & GPIO register interface. \\
+\midrule
+\multirow{2}{*}{\textbf{AXI Memory}}
+& \texttt{axi\_dma\_0/M\_AXI\_MM2S} & \texttt{axi\_mem\_intercon/S00\_AXI} & 64-bit AXI4 read master. \\
+& \texttt{axi\_mem\_intercon/M00\_AXI} & \texttt{processing\_system7\_0/S\_AXI\_HP0} & 64-bit AXI3 DDR3 slave. \\
+\midrule
+\textbf{AXI-Stream}
+& \texttt{axi\_dma\_0/M\_AXIS\_MM2S} & \texttt{myaxistream\_0/S\_AXIS} & 64-bit \texttt{spISA} stream. \\
+\midrule
+\multirow{4}{*}{\textbf{Clocks}}
+& \texttt{processing\_system7\_0/FCLK\_CLK0} & \texttt{clk\_wiz\_0/clk\_in1} & 100~MHz MMCM input. \\
+& \texttt{clk\_wiz\_0/clk\_100} & \texttt{PS7/(M\_AXI\_GP0,S\_AXI\_HP0)\_ACLK}, \texttt{spgpu\_0/clk}, & 100~MHz PL system clock \\
+& & \texttt{rst\_ps7\_0\_100M/slowest\_sync\_clk}, \texttt{axi\_dma\_0/*\_aclk}, & to all AXI blocks, bridge, \\
+& & \texttt{axi\_gpio\_0/s\_axi\_aclk}, \texttt{myaxistream\_0/s\_axis\_aclk}, both intercons & reset, and GPU cores. \\
+& \texttt{clk\_wiz\_0/clk\_25} & \texttt{spgpu\_0/pixelclock} & 25~MHz pixel clock. \\
+& \texttt{clk\_wiz\_0/clk\_125} & \texttt{spgpu\_0/serialclock} & 125~MHz TMDS serial clock. \\
+\midrule
+\multirow{3}{*}{\textbf{Resets}}
+& \texttt{processing\_system7\_0/FCLK\_RESET0\_N} & \texttt{rst\_ps7\_0\_100M/ext\_reset\_in} & Active-LOW PS reset. \\
+& \texttt{rst\_ps7\_0\_100M/peripheral\_aresetn} & \texttt{axi\_dma\_0/axi\_resetn}, \texttt{axi\_gpio\_0/s\_axi\_aresetn}, & Active-LOW AXI reset. \\
+& & \texttt{myaxistream\_0/s\_axis\_aresetn}, both intercons & \\
+& \texttt{rst\_ps7\_0\_100M/peripheral\_reset} & \texttt{spgpu\_0/rst} & \textbf{Active-HIGH} GPU reset. \\
+\midrule
+\multirow{3}{*}{\textbf{GPU Stream}}
+& \texttt{spgpu\_0/instr\_req} & \texttt{myaxistream\_0/ready\_enb} & Fetch request / backpressure. \\
+& \texttt{myaxistream\_0/instr\_valid} & \texttt{spgpu\_0/instr\_valid} & 1-cycle valid strobe. \\
+& \texttt{myaxistream\_0/instr\_word[63:0]} & \texttt{spgpu\_0/instr\_word[63:0]} & 64-bit \texttt{spISA} word. \\
+\midrule
+\multirow{4}{*}{\textbf{IRQ \& GPIO}}
+& \texttt{spgpu\_0/fps[9:0]} & \texttt{axi\_gpio\_0/gpio\_io\_i[9:0]} & 10-bit hardware FPS readout. \\
+& \texttt{spgpu\_0/int\_pin} & \texttt{xlconcat\_0/In0} & 1~Hz FPS $\to$ IRQ~61. \\
+& \texttt{spgpu\_0/vsync\_pin} & \texttt{xlconcat\_0/In1} & 60~Hz VSYNC $\to$ IRQ~62. \\
+& \texttt{xlconcat\_0/dout[1:0]} & \texttt{processing\_system7\_0/IRQ\_F2P} & 2-bit fabric IRQ vector. \\
+\midrule
+\multirow{6}{*}{\textbf{External I/O}}
+& \texttt{spgpu\_0/clk\_p}, \texttt{clk\_n} & \texttt{clk\_p\_0}, \texttt{clk\_n\_0} & HDMI TX diff.\ clock. \\
+& \texttt{spgpu\_0/data\_p[2:0]}, \texttt{data\_n[2:0]} & \texttt{data\_p\_0[2:0]}, \texttt{data\_n\_0[2:0]} & HDMI TX diff.\ data lanes. \\
+& \texttt{vsync\_en\_0} (External Input) & \texttt{spgpu\_0/vsync\_en} & Physical slide switch SW0. \\
+& \texttt{spgpu\_0/vsync\_led} & \texttt{vsync\_led\_0} (External Output) & Status LED LD0. \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+% =============================================================================
+\section{Step 4: Address Editor Map}
+\label{sec:app_address}
+% =============================================================================
+
+Open the \textbf{Address Editor} tab, click \textbf{Auto Assign Address} if any segment is unassigned, and verify exact agreement with Table~\ref{tab:app_address_map}.
+
+\begin{table}[htbp]
+\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\caption{Address Editor Memory Map (\texttt{design\_1.bd}, Identical for Multicore and Single-Core)}
+\label{tab:app_address_map}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l l l l@{}}
+\toprule
+\textbf{Master / Cell} & \textbf{Slave Segment} & \textbf{Offset Address} & \textbf{Range} & \textbf{High Address} \\
+\midrule
+\texttt{PS7 / Data} & \texttt{axi\_dma\_0 / S\_AXI\_LITE/Reg} & \texttt{0x4040\_0000} & 64K & \texttt{0x4040\_FFFF} \\
+\texttt{PS7 / Data} & \texttt{axi\_gpio\_0 / S\_AXI/Reg} & \texttt{0x4120\_0000} & 64K & \texttt{0x4120\_FFFF} \\
+\texttt{axi\_dma\_0 / Data\_MM2S} & \texttt{PS7 / S\_AXI\_HP0/HP0\_DDR\_LOWOCM} & \texttt{0x0000\_0000} & 512M & \texttt{0x1FFF\_FFFF} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+% =============================================================================
+\section{Step 5: Physical Constraints (\texttt{PYNQ-Z1\_C.xdc})}
+\label{sec:app_xdc}
+% =============================================================================
+
+Add \texttt{PYNQ-Z1\_C.xdc} to the \texttt{constrs\_1} fileset and uncomment/rename the active pins shown in Listing~\ref{lst:app_xdc}. The two \texttt{set\_false\_path} constraints exempt the asynchronous human-operated switch \texttt{SW0} and indicator \texttt{LD0} from single-cycle timing analysis (metastability is handled inside \texttt{spgpu} by a 2-FF \texttt{ASYNC\_REG} synchronizer).
+
+\begin{lstlisting}[style=tclstyle, caption={Active Pin and False-Path Constraints in \texttt{PYNQ-Z1\_C.xdc}}, label={lst:app_xdc}]
+## Hardware VSYNC Toggle Switch (SW0, Bank 35) and Status LED (LD0, Bank 34)
+set_property -dict { PACKAGE_PIN M20 IOSTANDARD LVCMOS33 } [get_ports { vsync_en_0 }];
+set_false_path -from [get_ports { vsync_en_0 }]
+
+set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { vsync_led_0 }];
+set_false_path -to [get_ports { vsync_led_0 }]
+
+## HDMI TX Differential Pairs (Bank 35, TMDS_33)
+set_property -dict { PACKAGE_PIN L17 IOSTANDARD TMDS_33 } [get_ports { clk_n_0 }];
+set_property -dict { PACKAGE_PIN L16 IOSTANDARD TMDS_33 } [get_ports { clk_p_0 }];
+set_property -dict { PACKAGE_PIN K18 IOSTANDARD TMDS_33 } [get_ports { data_n_0[0] }];
+set_property -dict { PACKAGE_PIN K17 IOSTANDARD TMDS_33 } [get_ports { data_p_0[0] }];
+set_property -dict { PACKAGE_PIN J19 IOSTANDARD TMDS_33 } [get_ports { data_n_0[1] }];
+set_property -dict { PACKAGE_PIN K19 IOSTANDARD TMDS_33 } [get_ports { data_p_0[1] }];
+set_property -dict { PACKAGE_PIN H18 IOSTANDARD TMDS_33 } [get_ports { data_n_0[2] }];
+set_property -dict { PACKAGE_PIN J18 IOSTANDARD TMDS_33 } [get_ports { data_p_0[2] }];
+\end{lstlisting}
+
+% =============================================================================
+\section{Step 6: Wrapper, Bitstream, XSA Export, and OOC IP Cache}
+\label{sec:app_build}
+% =============================================================================
+
+\begin{enumerate}
+    \item \textbf{Validate and Save}: Press \textbf{F6} in the Block Design view to confirm zero validation errors, then save (\texttt{Ctrl+S}).
+    \item \textbf{Create HDL Wrapper \& Set Top Module}: In \textit{Sources $\to$ Hierarchy}, right-click \texttt{design\_1.bd} $\to$ \textbf{Create HDL Wrapper...} $\to$ \textbf{Let Vivado manage wrapper and auto-update}. Verify that \textbf{\texttt{design\_1\_wrapper}} is set as the bold \textbf{Top Module} (\texttt{TopModule = design\_1\_wrapper}) and not standalone \texttt{spgpu}.
+    \item \textbf{Generate Bitstream}: Click \textbf{Generate Bitstream}. After routing completes, verify positive slack in \textit{Timing Summary} (MC: $\text{WNS} = +0.138\,\text{ns}$; SC: $\text{WNS} = +0.940\,\text{ns}$; see Chapter~\ref{chap:results}). The bitstream is written to \path{fpga/spGPU.runs/impl_1/design_1_wrapper.bit}.
+    \item \textbf{Export Hardware Platform (\texttt{.xsa})}: Select \textbf{File $\to$ Export $\to$ Export Hardware...} $\to$ \textbf{Fixed} $\to$ check \textbf{Include bitstream} $\to$ export the \texttt{.xsa} archive for Vitis~2023.1.
+\end{enumerate}
+
+\begin{tcolorbox}[colback=red!5!white, colframe=accent!80!black, title=\textbf{Important: Out-of-Context (OOC) IP Cache Clearing After RTL Edits}]
+Because \texttt{spgpu\_0} is instantiated as an RTL Module Reference synthesized out-of-context (\path{design_1_spgpu_0_0_synth_1}), Vivado primarily tracks timestamp changes on \texttt{RTL/sp-gpu.vhd}. Editing submodules such as \texttt{tile.vhd}, \texttt{frame\_buffer.vhd}, \texttt{sp-exec.vhd}, or \texttt{sp-scheduler.vhd} can cause Vivado's OOC IP cache to reuse a stale netlist. In the reference projects, \texttt{IPCachePermission} is disabled; when rebuilding after modifying any file under \texttt{RTL/} or \texttt{myaxistream\_1\_0/}, run the following Tcl commands before generating a new bitstream:
+\begin{lstlisting}[style=tclstyle]
+update_ip_catalog -rebuild
+update_module_reference [get_ips design_1_spgpu_0_0]
+config_ip_cache -clear_output_repo
+reset_target all [get_files design_1.bd]
+generate_target all [get_files design_1.bd]
+reset_run design_1_spgpu_0_0_synth_1
+reset_run synth_1
+reset_run impl_1
+launch_runs impl_1 -to_step write_bitstream -jobs 8
+wait_on_run impl_1
+\end{lstlisting}
+\end{tcolorbox}

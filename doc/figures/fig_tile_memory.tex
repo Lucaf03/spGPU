@@ -1,18 +1,18 @@
 \begin{tikzpicture}[
     >=Stealth,
-    node distance=1.0cm and 1.2cm,
     every text node part/.style={align=center},
     box/.style={draw=black!80, thick, rounded corners=3pt, fill=white, inner sep=5pt, font=\small},
-    membox/.style={box, fill=purple!10, draw=purple!80, minimum width=3.4cm, minimum height=1.6cm},
-    logicbox/.style={box, fill=cyan!10, draw=cyan!80, minimum width=2.8cm},
-    fsmbox/.style={box, fill=amber!15, draw=amber!80, minimum width=3.2cm},
+    membox/.style={box, fill=purple!10, draw=purple!80, minimum width=4.4cm, minimum height=1.65cm},
+    logicbox/.style={box, fill=cyan!10, draw=cyan!80, minimum width=4.6cm, minimum height=1.55cm},
+    pipebox/.style={box, fill=indigo!12, draw=indigo!80, minimum width=3.3cm, minimum height=1.65cm},
+    fsmbox/.style={box, fill=amber!15, draw=amber!80, minimum width=10.0cm, minimum height=1.30cm},
     bus/.style={draw=black!70, line width=1.3pt, ->},
     sig/.style={draw=blue!70!black, thick, ->},
     ctl/.style={draw=red!80!black, dashed, thick, ->}
 ]
 
 % ==================== INPUT WRITE SIGNALS ====================
-\node[box, fill=gray!15] (in_write) {
+\node[box, fill=gray!15, minimum width=3.4cm] (in_write) at (0, 0) {
     \textbf{From Core $i$ (100 MHz)}\\
     \scriptsize\texttt{x\_w[8:0]}, \texttt{y\_w[8:0]}\\
     \scriptsize\texttt{data\_w[14:0]} (RGB555)\\
@@ -20,59 +20,71 @@
     \scriptsize\texttt{enb} (Pixel Valid)
 };
 
-% ==================== ADDRESS DECOMPOSITION ====================
-\node[logicbox, right=1.0cm of in_write, yshift=1.2cm] (addr_math) {
-    \textbf{Multiplier-Free Address}\\
-    \scriptsize $Y_{\text{local}} = Y_w - (i \times 24)$\\
-    \scriptsize $\text{Addr} = (Y_{\text{local}} \ll 8) + (Y_{\text{local}} \ll 6) + X_w$\\
-    \scriptsize No DSP48 Blocks Required!
+% ==================== STAGE 1: ADDRESS GEN + PIPE REGS ====================
+\node[logicbox] (addr_math) at (4.9, 1.55) {
+    \textbf{Stage 1: Multiplier-Free Addr}\\
+    \scriptsize $Y_{\text{local}} = Y_w - ((i \ll 4) + (i \ll 3))$\\
+    \scriptsize \texttt{address\_w[12:0]} $= (Y_{\text{local}} \ll 8) + (Y_{\text{local}} \ll 6) + X_w$\\
+    \scriptsize Compact 13-bit Local / 14-bit VRAM (0 DSPs)
 };
 \draw[bus] (in_write.north) |- (addr_math.west);
 
-% ==================== Z-BUFFER UNIT ====================
-\node[logicbox, fill=red!10, draw=red!70, right=1.0cm of in_write, yshift=-1.2cm] (z_unit) {
-    \textbf{Hardware Z-Buffer Comparator}\\
-    \scriptsize Read $Z_{\text{mem}} = \text{ZRAM}[\text{Addr}]$\\
-    \scriptsize \texttt{z\_pass <= (z\_w <= z\_mem)}\\
-    \scriptsize Updates ZRAM on success
+\node[pipebox] (stage1_reg) at (4.9, -1.55) {
+    \textbf{Stage 1$\to$2 Regs \& RAW}\\
+    \scriptsize \texttt{enb\_s2}, \texttt{addr\_w\_s2[12:0]}\\
+    \scriptsize \texttt{data\_w\_s2[14:0]}, \texttt{z\_w\_s2[3:0]}\\
+    \scriptsize RAW check: \texttt{z\_wr\_en \& (z\_wr\_addr = addr\_w)}\\
+    \scriptsize $\to$ \texttt{z\_fwd\_hit}, \texttt{z\_fwd\_val[3:0]}
 };
-\draw[bus] (in_write.south) |- (z_unit.west);
+\draw[bus] (in_write.south) |- (stage1_reg.west);
+\draw[sig] (addr_math.south) -- node[right, font=\tiny] {\texttt{address\_w}} (stage1_reg.north);
 
-% ==================== VRAM & ZRAM DUAL-PORT ====================
-\node[membox, right=1.4cm of addr_math] (vram) {
-    \textbf{Color VRAM Dual-Port}\\
-    \scriptsize $2 \times 7680 = 15360$ words $\times$ 15-bit\\
-    \scriptsize \textbf{Port A (Write)}: 100 MHz\\
-    \scriptsize \textbf{Port B (Read)}: 25 MHz
+% ==================== STAGE 2: DEPTH COMPARE + MUX ====================
+\node[logicbox, fill=red!10, draw=red!70, minimum width=4.5cm] (z_unit) at (10.3, -1.55) {
+    \textbf{Stage 2: Depth Test \& Clear Mux}\\
+    \scriptsize \texttt{z\_current <= z\_fwd\_val ? z\_fwd\_hit : z\_rd\_data}\\
+    \scriptsize \texttt{z\_pass <= (z\_w\_s2 <= z\_current)}\\
+    \scriptsize \texttt{pixel\_wr\_en <= enb\_s2 \& z\_pass \& normal}\\
+    \scriptsize Clear writes gated strictly on \texttt{state = 2}
+};
+\draw[bus] (stage1_reg.east) -- (z_unit.west);
+
+% ==================== VRAM & ZRAM (BOTH SDP BRAM) ====================
+\node[membox] (vram) at (15.8, 1.55) {
+    \textbf{Color VRAM (SDP BRAM)}\\
+    \scriptsize $2 \times 7680 = 15360 \times 15$-bit (14-bit addr)\\
+    \scriptsize 7 \texttt{RAMB36E1} + 1 \texttt{RAMB18E1} / tile\\
+    \scriptsize \textbf{Port A (Wr)}: 100 MHz | \textbf{Port B (Rd)}: 25 MHz
 };
 
-\node[membox, fill=red!5, draw=red!60, right=1.4cm of z_unit] (zram) {
-    \textbf{Depth ZRAM}\\
-    \scriptsize $7680 \times 4$-bit\\
-    \scriptsize Reset to \texttt{"1111"} (Furthest)
+\node[membox, fill=emerald!10, draw=emerald!70!black] (zram) at (15.8, -1.55) {
+    \textbf{Depth ZRAM (SDP BRAM)}\\
+    \scriptsize $7680 \times 4$-bit (13-bit addr, \texttt{ram\_style="block"})\\
+    \scriptsize \textbf{1 \texttt{RAMB36E1} / tile} (10 total, 0 LUTRAMs)\\
+    \scriptsize \textbf{Port B (Rd)}: Stage 1 | \textbf{Port A (Wr)}: Stage 2
 };
 
-\draw[bus] (addr_math.east) -- node[above, font=\tiny] {Write Addr} (vram.west);
-\draw[bus] (addr_math.east) -- (zram.west);
-\draw[ctl] (z_unit.east) -- node[below, font=\tiny] {\texttt{write\_enb = enb AND z\_pass}} (vram.210);
+% Connections to BRAMs
+\draw[bus] (addr_math.east) -- ++(0.45,0) |- (13.0,0.0) -- (13.0,0.0) |- node[pos=0.82, above, font=\tiny] {Stage 1 Rd} (zram.162);
+\draw[sig] (zram.west) -- node[above, font=\tiny] {\texttt{z\_rd\_data}} (z_unit.east);
+\draw[bus] (z_unit.north) |- node[pos=0.72, above, font=\tiny] {\texttt{vram\_wr\_addr[13:0]}, \texttt{data}, \texttt{en}} (vram.west);
+\draw[ctl] (z_unit.south east) -- ++(0,-0.45) -| node[pos=0.25, below, font=\tiny] {\texttt{z\_wr\_addr}, \texttt{z\_wr\_data}, \texttt{z\_wr\_en}} (zram.215);
+\draw[ctl] (z_unit.south west) -- ++(0,-0.45) -| node[pos=0.25, below, font=\tiny] {RAW feedback} (stage1_reg.south);
 
 % ==================== FSM & SWAP LOGIC ====================
-\node[fsmbox, below=1.0cm of z_unit, xshift=1.5cm] (swap_fsm) {
-    \textbf{Swap \& Auto-Clear FSM}\\
-    \scriptsize State 0: Normal Drawing (Back Buffer)\\
-    \scriptsize State 1: Wait for \texttt{v\_sync = 0} (Blanking)\\
-    \scriptsize State 2: Hardware Auto-Clear to White (0x7FFF) \& $Z=15$\\
-    \scriptsize State 3: Swap Complete (\texttt{swapped = 1})
+\node[fsmbox] (swap_fsm) at (10.3, -4.35) {
+    \textbf{Swap \& Auto-Clear FSM (\texttt{rst\_fsm}) + 2-FF VSYNC/SW0 CDC (25 $\to$ 100 MHz)}\\
+    \scriptsize State 0: Normal Drawing (\texttt{normal=1}) \quad | \quad State 1: Wait \texttt{v\_sync\_sync=0 or vsync\_en=0} (\textbf{No Writes!})\\
+    \scriptsize State 2: Auto-Clear \texttt{clear\_cnt[12:0]} (0..7679, \texttt{0x7FFF}, $Z=15$) \quad | \quad State 3: \texttt{swapped=1}
 };
 
-\draw[ctl] (swap_fsm.north) -- node[right, font=\tiny] {Buffer Inversion} (vram.south);
-\draw[ctl] (swap_fsm.north) -- (zram.south);
+\draw[ctl] (swap_fsm.north) -- node[pos=0.35, right, font=\tiny] {\texttt{normal}, \texttt{state=2}, \texttt{clear\_cnt}, \texttt{offset\_w}} (z_unit.south);
 
 % ==================== DISPLAY SCANNING PORT B ====================
-\node[box, fill=blue!10, draw=blue!60, right=1.5cm of vram] (disp_port) {
+\node[box, fill=blue!10, draw=blue!60, minimum width=3.5cm] (disp_port) at (20.9, 1.55) {
     \textbf{To Display Controller}\\
     \scriptsize\texttt{clock\_r} = 25 MHz\\
-    \scriptsize\texttt{x\_r[8:0]}, \texttt{y\_r[8:0]}\\
+    \scriptsize\texttt{address\_r\_final[13:0]}\\
     \scriptsize\texttt{data\_r[14:0]} (Front Buffer)
 };
 \draw[bus] (vram.east) -- (disp_port.west);

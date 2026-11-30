@@ -1,0 +1,119 @@
+\begin{tikzpicture}[
+    >=Stealth,
+    every text node part/.style={align=center},
+    box/.style={draw=black!80, thick, rounded corners=3pt, fill=white, inner sep=5pt, font=\footnotesize},
+    corebox/.style={box, fill=orange!10, draw=orange!75, line width=1.0pt},
+    membox/.style={box, fill=purple!10, draw=purple!75, line width=1.0pt},
+    dispbox/.style={box, fill=blue!10, draw=blue!70, line width=1.0pt},
+    auxbox/.style={box, fill=emerald!10, draw=emerald!70, line width=1.0pt},
+    ctrlbox/.style={box, fill=amber!15, draw=amber!80, line width=1.0pt},
+    bus/.style={draw=black!75, line width=1.35pt, ->},
+    sig/.style={draw=blue!75!black, thick, ->},
+    ctl/.style={draw=red!80!black, thick, dashed, ->},
+    groupbox/.style={draw=orange!80!black, dashed, thick, rounded corners=5pt, inner sep=8pt}
+]
+
+% ==================== LEFT: AXI4-STREAM BRIDGE ====================
+\node[box, fill=gray!15, minimum width=3.1cm, minimum height=2.2cm] (axis) at (-8.3, 0.4) {
+    \textbf{AXI4-Stream}\\
+    \textbf{Bridge}\\
+    \scriptsize\texttt{myaxistream\_0}\\[2pt]
+    \scriptsize 64-bit \texttt{spISA}\\
+    \scriptsize from AXI DMA
+};
+
+% ==================== CENTER-LEFT: spCORE SUBSYSTEM ====================
+\begin{scope}[local bounding box=core_inner]
+    \node[corebox, fill=orange!18, minimum width=3.6cm, minimum height=1.35cm] (ctrl) at (-3.5, 1.55) {
+        \textbf{Control \& Decode}\\
+        \scriptsize Fetch / Decode / Dispatch\\
+        \scriptsize Active RGB555 \& Coords\\
+        \scriptsize \texttt{fb\_swap} / \texttt{swapped}
+    };
+
+    \node[corebox, fill=amber!12, draw=amber!80, minimum width=3.6cm, minimum height=1.75cm] (accs) at (-3.5, -0.55) {
+        \textbf{4 Hardware Accelerators}\\
+        \scriptsize \texttt{LINE\_ACC}, \texttt{CIRCLE\_ACC},\\
+        \scriptsize \texttt{F\_CIRCLE\_ACC}, \texttt{EDGE\_FILL}\\
+        \scriptsize + 1-Cycle \texttt{DrawPixel} Path
+    };
+
+    \node[corebox, fill=cyan!12, draw=cyan!80, minimum width=3.0cm, minimum height=2.45cm] (clip) at (0.55, 0.4) {
+        \textbf{Output}\\
+        \textbf{Clipping Unit}\\
+        \scriptsize 1-Cycle Reg Stage\\
+        \scriptsize $X \in [0, 319]$\\
+        \scriptsize $Y \in [0, 239]$\\
+        \scriptsize Propagates 4-bit $Z$
+    };
+
+    \draw[sig] (ctrl.south) -- node[right, font=\tiny] {Start / Params} (accs.north);
+    \draw[bus] (accs.east) -- ++(0.32,0) |- node[pos=0.75, below, font=\tiny] {$(X,Y,C)$} (clip.west);
+    \draw[sig] (ctrl.east) -- ++(0.32,0) |- node[pos=0.75, above, font=\tiny] {Z / Valid} ([yshift=0.55cm]clip.west);
+\end{scope}
+\node[groupbox, fit=(core_inner), label={[anchor=south, font=\footnotesize\bfseries\color{orange!80!black}]north:\texttt{spCORE} (Single Compute Core @ 100 MHz)}] (core_frame) {};
+
+% Connections AXI -> spCORE
+\draw[bus] ([yshift=0.45cm]axis.east) -- node[above, font=\tiny] {\texttt{instr\_word[63:0]}, \texttt{valid}} ([yshift=0.45cm]axis.east -| core_frame.west);
+\draw[ctl] ([yshift=-0.45cm]axis.east -| core_frame.west) -- node[below, font=\tiny] {\texttt{instr\_req}} ([yshift=-0.45cm]axis.east);
+
+% ==================== CENTER-RIGHT: FULL-SCREEN FRAMEBUFFER ====================
+\node[membox, minimum width=4.3cm, minimum height=3.45cm] (fb) at (5.5, 0.4) {
+    \textbf{Full-Screen Framebuffer}\\
+    \scriptsize\texttt{frame\_buffer.vhd} (87 GPU BRAMs)\\[3pt]
+    \scriptsize Double-Buffered $320\times 240$ RGB555\\
+    \scriptsize Port A (100 MHz Wr) / Port B (25 MHz Rd)\\[2pt]
+    \scriptsize + 4-bit BRAM Z-Buffer (RAW Fwd)\\
+    \scriptsize + Blocking Swap \& Auto-Clear\\
+    \scriptsize ($768\,\mu\text{s}$ clear to \texttt{0x7FFF}, $Z=15$)
+};
+
+% Connections spCORE -> Framebuffer
+\draw[bus] ([yshift=0.55cm]clip.east) -- node[above, font=\tiny] {$(X,Y,C,Z,\text{en})$} ([yshift=0.55cm]clip.east -| fb.west);
+\draw[ctl] ([yshift=-0.45cm]core_frame.east) -- node[above, font=\tiny] {\texttt{fb\_swap}} ([yshift=-0.45cm]core_frame.east -| fb.west);
+\draw[ctl] ([yshift=-1.05cm]fb.west) -- node[below, font=\tiny] {\texttt{swapped}} ([yshift=-1.05cm]fb.west -| core_frame.east);
+
+% ==================== RIGHT: VGA / HDMI TX ====================
+\node[dispbox, minimum width=3.9cm, minimum height=3.45cm] (hdmi) at (10.7, 0.4) {
+    \textbf{VGA / HDMI TX}\\
+    \scriptsize\texttt{vga\_struct.vhd}\\[3pt]
+    \scriptsize 25 MHz Pixel Timing\\
+    \scriptsize $2\times$ Nearest-Neighbor Upscaler\\
+    \scriptsize $640\times 480$ @ 60 Hz\\[2pt]
+    \scriptsize TMDS 8b/10b + 125 MHz\\
+    \scriptsize \texttt{OSERDESE2} 5:1 DDR
+};
+
+% Connections Framebuffer <-> HDMI
+\draw[bus] ([yshift=0.45cm]fb.east) -- node[above, font=\tiny] {\texttt{data\_r[14:0]}} ([yshift=0.45cm]hdmi.west);
+\draw[sig] ([yshift=-0.45cm]hdmi.west) -- node[below, font=\tiny] {\texttt{x\_r}, \texttt{y\_r}, \texttt{v\_sync}} ([yshift=-0.45cm]fb.east);
+
+% HDMI External Port
+\node[box, fill=slate!20, draw=black, minimum width=2.2cm, minimum height=1.3cm] (hdmi_out) at (14.4, 0.4) {
+    \textbf{HDMI Out}\\
+    \scriptsize \texttt{clk\_p/n}\\
+    \scriptsize \texttt{data\_p/n[2:0]}
+};
+\draw[bus] (hdmi.east) -- (hdmi_out.west);
+
+% ==================== BOTTOM: spANALYZER & SW0/LD0 VSYNC ====================
+\node[auxbox, minimum width=5.6cm, minimum height=1.7cm] (analyzer) at (0.6, -3.5) {
+    \textbf{Hardware FPS Counter (\texttt{spANALYZER})}\\
+    \scriptsize 1.000 s Window (\texttt{TC\_VALUE = 99,999,999} @ 100 MHz)\\
+    \scriptsize Saturating 10-bit Counter (0..1023 FPS)\\
+    \scriptsize Out: \texttt{fps[9:0]} $\to$ AXI GPIO \quad | \quad \texttt{int\_pin} $\to$ IRQ 61
+};
+
+\node[ctrlbox, minimum width=6.4cm, minimum height=1.7cm] (vsync_ctl) at (9.4, -3.5) {
+    \textbf{VSYNC Toggle \& IRQ CDC (2-FF @ 100 MHz)}\\
+    \scriptsize Input: \texttt{vsync\_en} (SW0, Pin M20) $\to$ \texttt{vsync\_en\_sync}\\
+    \scriptsize Output: \texttt{vsync\_led} (LD0, Pin R14) \quad | \quad \texttt{vsync\_pin} $\to$ IRQ 62\\
+    \scriptsize SW0=UP: 60 Hz VSYNC Lock \quad | \quad SW0=DOWN: Uncapped
+};
+
+% Routing bottom connections cleanly (fb spans x in [3.35, 7.65]; analyzer east x=3.4; vsync_ctl spans [6.2, 12.6])
+\draw[ctl] ([xshift=-0.7cm]fb.south) |- node[pos=0.25, left, font=\tiny] {\texttt{swapped}} (analyzer.east);
+\draw[sig] ([xshift=-2.5cm]vsync_ctl.north) -- node[left, font=\tiny] {\texttt{vsync\_en\_sync}} ([xshift=-2.5cm]vsync_ctl.north |- fb.south);
+\draw[sig] (hdmi.south) -- node[right, font=\tiny] {\texttt{v\_sync} (25 MHz)} (hdmi.south |- vsync_ctl.north);
+
+\end{tikzpicture}

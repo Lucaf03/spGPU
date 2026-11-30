@@ -29,6 +29,7 @@ Port(
 	pixel_x_o               : out std_logic_vector(N_pixel-1 downto 0);
 	pixel_y_o               : out std_logic_vector(N_pixel-1 downto 0);
 	pixel_color_o           : out std_logic_vector(N_color-1 downto 0);
+	bg_color_o              : out std_logic_vector(N_color-1 downto 0);
 	pixel_z_o               : out std_logic_vector(N_z-1 downto 0)
 );
 end entity;
@@ -54,6 +55,7 @@ architecture STRUCTURAL of spCORE is
 			dec_instr_o             : out instr_isa;
 			x1, y1, x2, y2, x3, y3  : out std_logic_vector(N_pixel-1 downto 0);
 			color                   : out std_logic_vector(N_color-1 downto 0);
+			bg_color                : out std_logic_vector(N_color-1 downto 0);
 			z_o                     : out std_logic_vector(N_z-1 downto 0);
 			acc_enable_vec          : out std_logic_vector(N_Accelerators-1 downto 0); --1Pixel|2Line|3Triangle|4Filled Triangle|5Circle|6Filled Circle
 			acc_busy_vec 			: out std_logic_vector(N_Accelerators-1 downto 0);
@@ -128,6 +130,7 @@ begin
 		x3 				=> x3_wire,
 		y3 				=> y3_wire,
 		color 			=> color_wire,
+		bg_color        => bg_color_o,
 		z_o             => z_wire,
 		acc_enable_vec 	=> acc_enable_wire,
 		acc_busy_vec    => acc_busy_wire,

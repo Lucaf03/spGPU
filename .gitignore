@@ -1,0 +1,27 @@
+# Vivado / Vitis / XSCT temporary artifacts
+.Xil/
+*.jou
+*.log
+*.str
+*.pb
+*.wdb
+xsim.dir/
+
+# ModelSim / QuestaSim build artifacts
+utils/compile/work/
+utils/compile/vsim.wlf
+utils/compile/transcript
+utils/compile/output_pixels.txt
+work/
+vsim.wlf
+transcript
+
+# LaTeX build intermediates (keep .tex and main.pdf)
+*.aux
+*.lof
+*.lot
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz

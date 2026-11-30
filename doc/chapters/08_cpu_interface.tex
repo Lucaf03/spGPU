@@ -1,0 +1,144 @@
+\chapter{CPU Interface: AXI4-Stream and DMA}\label{chap:cpu_interface}
+
+The host processor and the graphics accelerator reside on opposite sides of the Zynq-7000 Processing System (PS) and Programmable Logic (PL) boundary. This chapter describes the PS--PL interconnect architecture, the AXI4-Stream transfer protocol, and the hardware implementation of the custom \texttt{myaxistream\_1\_0} bridge IP that feeds 64-bit \texttt{spISA} instructions into the GPU.
+
+\section{Zynq PS--PL Communication Architecture}
+
+The Zynq-7000 SoC (\texttt{xc7z020clg400-1}) integrates a dual-core ARM Cortex-A9 Processing System running at $650\,\text{MHz}$ with FPGA Programmable Logic clocked at $100\,\text{MHz}$ for the GPU core domain. Host-to-GPU communication is organized into three planes, summarized in Table~\ref{tab:ps_pl_interfaces} and illustrated in Figure~\ref{fig:soc_overview}.
+
+\begin{itemize}
+    \item \textbf{Control Plane (\texttt{M\_AXI\_GP0}):} A 32-bit AXI4-Lite master port allows the Cortex-A9 to program the memory-mapped registers of two PL peripherals through \texttt{ps7\_0\_axi\_periph}:
+    \begin{enumerate}
+        \item \texttt{axi\_dma\_0} at base address \texttt{0x4040\_0000}, configured in \emph{Simple Direct Register Mode} (MM2S read channel enabled, S2MM disabled, Scatter-Gather disabled, Unaligned Transfers disabled, 64-bit stream width).
+        \item \texttt{axi\_gpio\_0} at base address \texttt{0x4120\_0000}, configured as a 10-bit single-channel input port that exposes the live hardware FPS count latched by \texttt{spANALYZER}.
+    \end{enumerate}
+    \item \textbf{Data Plane (\texttt{S\_AXI\_HP0} and AXI4-Stream):} Once configured by the CPU, the AXI DMA reads 64-bit \texttt{spISA} instruction words from DDR3 memory ($512\,\text{MB}$ mapped at \texttt{0x0000\_0000}) through the 64-bit High-Performance slave port \texttt{S\_AXI\_HP0} and streams them over \texttt{M\_AXIS\_MM2S} to \texttt{myaxistream\_0}.
+    \item \textbf{Interrupt Plane (ARM GIC):} Two PL fabric interrupts are bundled via \texttt{xlconcat\_0} into \texttt{IRQ\_F2P[1:0]} of the ARM Generic Interrupt Controller (GIC):
+    \begin{enumerate}
+        \item \textbf{IRQ~61:} $1\,\text{Hz}$ measurement pulse from \texttt{spANALYZER} (\texttt{int\_pin}), notifying software that a new 10-bit hardware FPS count is ready on \texttt{axi\_gpio\_0}.
+        \item \textbf{IRQ~62:} $60\,\text{Hz}$ vertical synchronization pulse (\texttt{vsync\_pin}) from the display controller, available for optional software synchronization.
+    \end{enumerate}
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Zynq-7000 PS--PL interface summary for spGPU (identical for single-core and multicore bitstreams).}
+\label{tab:ps_pl_interfaces}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}llllX@{}}
+\toprule
+\textbf{Interface} & \textbf{Protocol} & \textbf{Width} & \textbf{Address / IRQ} & \textbf{Function} \\
+\midrule
+\texttt{M\_AXI\_GP0} & AXI4-Lite & 32-bit & \texttt{0x4040\_0000} & AXI DMA control/status registers (MM2S) \\
+\texttt{M\_AXI\_GP0} & AXI4-Lite & 32-bit & \texttt{0x4120\_0000} & AXI GPIO 10-bit live FPS input from \texttt{spANALYZER} \\
+\texttt{S\_AXI\_HP0} & AXI3/AXI4 & 64-bit & \texttt{0x0000\_0000} & DMA DDR3 instruction fetch ($512\,\text{MB}$ range) \\
+\texttt{M\_AXIS\_MM2S} & AXI4-Stream & 64-bit & Point-to-point & Streams 64-bit \texttt{spISA} words into \texttt{myaxistream\_0} \\
+\texttt{IRQ\_F2P[0]} & Fabric IRQ & 1-bit & IRQ~61 & $1\,\text{Hz}$ \texttt{spANALYZER} FPS window completion \\
+\texttt{IRQ\_F2P[1]} & Fabric IRQ & 1-bit & IRQ~62 & $60\,\text{Hz}$ display controller VSYNC event \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=1\textwidth]{figures/Screen.png}
+\caption{System-on-Chip overview of the Zynq-7000 PS--PL interface connecting the ARM Cortex-A9 host, AXI DMA, \texttt{myaxistream\_0} bridge, spGPU pipeline, and GIC interrupts.}
+\label{fig:soc_overview}
+\end{figure}
+
+\section{AXI4-Stream Handshake Protocol}
+
+AXI4-Stream is a lightweight, unidirectional, point-to-point streaming interface with no address phase. In spGPU, the MM2S output of \texttt{axi\_dma\_0} acts as the stream master and \texttt{myaxistream\_0} acts as the stream slave, both synchronous to the $100\,\text{MHz}$ clock (\texttt{S\_AXIS\_ACLK}) with active-low synchronous reset (\texttt{S\_AXIS\_ARESETN}).
+
+Data transfer is governed exclusively by the two-way \texttt{TVALID}/\texttt{TREADY} handshake:
+\begin{itemize}
+    \item The master drives \texttt{S\_AXIS\_TDATA[63:0]} and asserts \texttt{S\_AXIS\_TVALID = '1'} whenever a valid 64-bit \texttt{spISA} word is available. Once asserted, \texttt{TVALID} and \texttt{TDATA} remain stable until accepted.
+    \item The slave asserts \texttt{S\_AXIS\_TREADY = '1'} only when the GPU is ready to accept the next instruction.
+    \item A word transfer occurs strictly on the rising edge of \texttt{S\_AXIS\_ACLK} where both \texttt{S\_AXIS\_TVALID = '1'} and \texttt{S\_AXIS\_TREADY = '1'}.
+\end{itemize}
+
+This mechanism provides zero-overhead hardware backpressure: whenever the GPU cores, scheduler FIFOs, or VSYNC buffer-swap logic stall, \texttt{myaxistream\_0} keeps \texttt{S\_AXIS\_TREADY} low, automatically stalling the AXI DMA without dropping instructions.
+
+\section{Hardware Bridge Implementation (\texttt{myaxistream\_1\_0})}
+
+The custom IP \texttt{myaxistream\_1\_0} consists of a top-level wrapper (\texttt{myaxistream\_v1\_0.vhd}) instantiating the slave interface module (\texttt{myaxistream\_v1\_0\_S\_AXIS.vhd}) with generic parameter \texttt{C\_S\_AXIS\_TDATA\_WIDTH = 64}. It translates the AXI4-Stream handshake into the three-signal instruction interface expected by spGPU:
+\begin{itemize}
+    \item \texttt{ready\_enb} (input): instruction request from the GPU consumer (\texttt{spScheduler} in multicore or \texttt{spPIPE} in single-core).
+    \item \texttt{instr\_word[63:0]} (output): registered 64-bit \texttt{spISA} instruction captured from \texttt{S\_AXIS\_TDATA}.
+    \item \texttt{instr\_valid} (output): single-cycle strobe asserted when a fresh instruction is latched on \texttt{instr\_word}.
+\end{itemize}
+
+\subsection{Two-State Synchronous FSM and Rising-Edge Detection}
+
+To guarantee strict AXI4-Stream compliance and avoid duplicate fetches while \texttt{ready\_enb} remains high across multiple cycles, \texttt{myaxistream\_v1\_0\_S\_AXIS} implements a combinational rising-edge detector paired with a compact two-state synchronous FSM (\texttt{WAIT\_S} and \texttt{RX\_S}):
+
+\begin{enumerate}
+    \item \textbf{Rising-Edge Detection:} On every clock edge, \texttt{fsm\_start\_prev} records the previous value of \texttt{ready\_enb}. The combinational signal
+    \[
+        \texttt{fsm\_start\_edge} = \texttt{ready\_enb} \land \neg\,\texttt{fsm\_start\_prev}
+    \]
+    asserts for one cycle on each low-to-high transition of \texttt{ready\_enb}.
+    \item \textbf{\texttt{WAIT\_S} State:} The bridge holds \texttt{tready <= '0'}. Upon detecting \texttt{fsm\_start\_edge = '1'}, it asserts \texttt{tready <= '1'} and transitions to \texttt{RX\_S}.
+    \item \textbf{\texttt{RX\_S} State:} The bridge keeps \texttt{S\_AXIS\_TREADY} high until \texttt{S\_AXIS\_TVALID = '1'}. On the handshake edge (\texttt{S\_AXIS\_TVALID = '1' and tready = '1'}), it latches \texttt{S\_AXIS\_TDATA} into \texttt{instr\_word}, asserts \texttt{instr\_valid <= '1'} for a single clock cycle, deasserts \texttt{tready <= '0'}, and returns immediately to \texttt{WAIT\_S}. Because \texttt{instr\_valid <= '0'} is assigned by default at the start of every clock cycle, the valid pulse is guaranteed to last exactly one cycle.
+\end{enumerate}
+
+Listing~\ref{lst:myaxistream_fsm} shows the core RTL implementation from \texttt{myaxistream\_v1\_0\_S\_AXIS.vhd}.
+
+\begin{lstlisting}[style=vhdlstyle, language=VHDL, caption={Two-state AXI4-Stream bridge FSM in \texttt{myaxistream\_v1\_0\_S\_AXIS.vhd}.}, label={lst:myaxistream_fsm}]
+type FSM is (WAIT_S, RX_S);
+signal state_t        : FSM;
+signal tready         : std_logic;
+signal fsm_start_prev : std_logic;
+signal fsm_start_edge : std_logic;
+begin
+    S_AXIS_TREADY  <= tready;
+    fsm_start_edge <= '1' when (ready_enb = '1' and fsm_start_prev = '0') else '0';
+
+    process(S_AXIS_ACLK)
+    begin
+        if rising_edge(S_AXIS_ACLK) then
+            if S_AXIS_ARESETN = '0' then
+                state_t        <= WAIT_S;
+                tready         <= '0';
+                instr_valid    <= '0';
+                instr_word     <= (others => '0');
+                fsm_start_prev <= '0';
+            else
+                fsm_start_prev <= ready_enb;
+                instr_valid    <= '0'; -- Default: 1-cycle valid strobe
+
+                case state_t is
+                    when WAIT_S =>
+                        if fsm_start_edge = '1' then
+                            tready  <= '1';
+                            state_t <= RX_S;
+                        else
+                            tready  <= '0';
+                            state_t <= WAIT_S;
+                        end if;
+
+                    when RX_S =>
+                        if S_AXIS_TVALID = '1' and tready = '1' then
+                            instr_word  <= S_AXIS_TDATA;
+                            instr_valid <= '1';
+                            tready      <= '0';
+                            state_t     <= WAIT_S;
+                        end if;
+
+                    when others =>
+                        tready  <= '0';
+                        state_t <= WAIT_S;
+                end case;
+            end if;
+        end if;
+    end process;
+\end{lstlisting}
+
+\subsection{Rising-Edge Re-Arming in Multicore and Single-Core Pipelines}
+
+Because the bridge initiates each AXI4-Stream transfer on a rising edge of \texttt{ready\_enb}, the downstream GPU frontend must deassert its request line for at least one clock cycle after accepting an instruction before issuing the next request. Both architectures satisfy this contract cleanly:
+
+\begin{itemize}
+    \item \textbf{Multicore (\texttt{spScheduler}):} The scheduler drives \texttt{ready\_enb} from \texttt{instr\_req\_sc}, which is asserted only when the scheduler is in state \texttt{request} and no tile FIFO is full or has a pending write (\texttt{fifo\_full\_vector = 0} and \texttt{fifo\_we\_vector = 0}). Upon receiving \texttt{instr\_valid = '1'}, the scheduler transitions to \texttt{schedule}, deasserting \texttt{instr\_req\_sc} during both the \texttt{schedule} cycle and the following FIFO write-enable cycle. Returning to \texttt{request} with all FIFOs non-full produces a clean rising edge that re-arms \texttt{myaxistream\_0}.
+    \item \textbf{Single-Core (\texttt{spPIPE}):} The single-core control unit drives \texttt{ready\_enb} directly from \texttt{instr\_req}. When \texttt{instr\_valid = '1'} arrives in state \texttt{normal}, \texttt{spPIPE} immediately clears \texttt{instr\_req\_int <= '0'}. For multi-cycle drawing primitives and \texttt{SWAP\_BUFFERS}, \texttt{instr\_req} remains low throughout the \texttt{drawing} state; for single-cycle instructions (\texttt{NOP}, \texttt{SETCOLOR}), \texttt{instr\_req} stays low for one cycle and re-asserts on the following cycle in \texttt{normal}, guaranteeing deterministic rising-edge re-arming for every instruction type.
+\end{itemize}

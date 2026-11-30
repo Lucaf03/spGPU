@@ -1,0 +1,115 @@
+\chapter{Dynamic Instruction Scheduler}\label{chap:scheduler}
+
+In the 10-core architecture, a single 64-bit AXI4-Stream channel delivers spISA commands from the ARM host DMA engine. The dynamic instruction scheduler (\texttt{spScheduler} in \texttt{sp-scheduler.vhd}) decodes each incoming instruction's vertical footprint and dispatches it exclusively to the private FIFOs of the cores whose horizontal tiles intersect the primitive, while guaranteeing lossless flow control whenever any FIFO approaches capacity.
+
+\section{Scheduler Structure and Per-Core FIFOs}
+
+Figure~\ref{fig:scheduler} shows the internal pipeline of \texttt{spScheduler}. Between the AXI4-Stream input port (\texttt{instr\_word\_axi[63:0]}, \texttt{instr\_valid\_axi}, \texttt{instr\_req\_sc}) and the ten compute cores (\texttt{fifo\_out\_core}, \texttt{fifo\_valid\_core}, \texttt{instr\_req\_core}), the scheduler instantiates ten independent synchronous circular FIFOs (\texttt{sc\_fifo} in \texttt{scheduler\_FIFO.vhd}).
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.9\textwidth]{figures/d2(2).png}
+    \caption{Two-stage pipelined architecture of \texttt{spScheduler}, illustrating combinational vertical bounding-box extraction, pipeline registers, parallel 10-tile overlap checks, per-core 15-entry FIFOs, and lossless backpressure gating.}
+    \label{fig:scheduler}
+\end{figure}
+
+In \texttt{sp-gpu.vhd}, each \texttt{sc\_fifo} is instantiated with depth $\texttt{FIFO\_DEPTH} = 15$ entries of 64-bit instructions ($960$ bits per core, $150$ buffered commands across the array). Each FIFO maintains circular write and read pointers (\texttt{wr\_index}, \texttt{rd\_index}) and an occupancy counter $\texttt{fifo\_cnt} \in [0, 15]$, with zero-latency read lookahead (\texttt{fifo\_rd\_data <= fifo(rd\_index)}) and simultaneous read/write support. Buffering commands per core decouples the ten execution pipelines: when one core is busy rasterizing a large primitive, the scheduler continues dispatching subsequent instructions to idle cores until a target FIFO fills.
+
+\section{Broadcast vs.\ Spatially Filtered Instructions}
+
+\texttt{spScheduler} classifies every 64-bit spISA command by its 4-bit opcode field \texttt{instr\_reg(3 downto 0)} into two dispatch modes, detailed in Table~\ref{tab:sched_opcodes}.
+
+\begin{table}[htbp]
+\centering
+\caption{Dispatch policy and vertical bounding-box rules in \texttt{spScheduler}.}
+\label{tab:sched_opcodes}
+\small
+\begin{tabularx}{\textwidth}{l c l >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Instruction} & \textbf{Opcode} & \textbf{Dispatch Mode} & \textbf{Vertical Bounding Box $[y_{\min}, y_{\max}]$} \\
+\midrule
+\texttt{NOP}            & \texttt{0000} (0) & Broadcast (all 10) & Not used (all \texttt{fifo\_we} $= 1$) \\
+\texttt{SETCOLOR}       & \texttt{0111} (7) & Broadcast (all 10) & Not used (keeps core color registers coherent) \\
+\texttt{SWAP\_BUFFERS}  & \texttt{1000} (8) & Broadcast (all 10) & Not used (synchronizes global swap barrier) \\
+\midrule
+\texttt{DRAWPIXEL}      & \texttt{0001} (1) & Spatially filtered & $y_{\min} = y_1$, \; $y_{\max} = y_1$ \\
+\texttt{DRAWLINE}       & \texttt{0010} (2) & Spatially filtered & $y_{\min} = \min(y_1, y_2)$, \; $y_{\max} = \max(y_1, y_2)$ \\
+\texttt{DRAWTRIANGLE}   & \texttt{0011} (3) & Spatially filtered & $y_{\min} = \min(y_1, y_2, y_3)$, \; $y_{\max} = \max(y_1, y_2, y_3)$ \\
+\texttt{DRAWTRIANGLE\_F}& \texttt{0100} (4) & Spatially filtered & $y_{\min} = \min(y_1, y_2, y_3)$, \; $y_{\max} = \max(y_1, y_2, y_3)$ \\
+\texttt{DRAWCIRCLE}     & \texttt{0101} (5) & Spatially filtered & Clamped $[y_1 - r,\; y_1 + r] \cap [0, 239]$ \\
+\texttt{DRAWCIRCLE\_F}  & \texttt{0110} (6) & Spatially filtered & Clamped $[y_1 - r,\; y_1 + r] \cap [0, 239]$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+State-changing and synchronization instructions (\texttt{NOP}, \texttt{SETCOLOR}, \texttt{SWAP\_BUFFERS}) must reach all ten cores unconditionally: broadcasting \texttt{SETCOLOR} ensures every core holds the latest RGB555 drawing color regardless of whether it received the previous primitive, and broadcasting \texttt{SWAP\_BUFFERS} guarantees that all ten cores arrive at the global swap barrier. Undefined opcodes assert no write enables and are safely ignored.
+
+\section{Combinational Vertical Bounding-Box Calculation}
+
+Because tiles are partitioned strictly along the vertical axis, spatial routing depends only on each primitive's vertical span $[y_{\min}, y_{\max}]$. The combinational \texttt{pre\_decode} process extracts the 9-bit unsigned operand fields directly from \texttt{instr\_word\_axi} (\texttt{y1} at bits \texttt{[25:17]}, radius \texttt{r} at \texttt{[34:26]}, \texttt{y2} at \texttt{[43:35]}, and \texttt{y3} at \texttt{[61:53]}) and evaluates the exact vertical bounds:
+\begin{itemize}
+    \item \textbf{Pixel (\texttt{0001}):} $y_{\min} = y_1$, $y_{\max} = y_1$.
+    \item \textbf{Line (\texttt{0010}):} $y_{\min} = \min(y_1, y_2)$, $y_{\max} = \max(y_1, y_2)$.
+    \item \textbf{Triangles (\texttt{0011}, \texttt{0100}):} Two-level min/max tree across all three vertices: $y_{\min} = \min(\min(y_1, y_2), y_3)$ and $y_{\max} = \max(\max(y_1, y_2), y_3)$.
+    \item \textbf{Circles (\texttt{0101}, \texttt{0110}):} Since $y_1$ and $r$ are 9-bit unsigned integers, computing $y_1 \pm r$ without protection could wrap around on circles near the top or bottom screen borders. \texttt{pre\_decode} explicitly clamps both bounds to $[0, \texttt{VIDEO\_Y}-1] = [0, 239]$:
+    \begin{equation}\label{eq:circle_clamp}
+        y_{\max} =
+        \begin{cases}
+            239 & \text{if } y_1 > 240 - r, \\
+            y_1 + r & \text{otherwise,}
+        \end{cases}
+        \qquad
+        y_{\min} =
+        \begin{cases}
+            0 & \text{if } y_1 < r, \\
+            239 & \text{if } y_1 - r \ge 240, \\
+            y_1 - r & \text{otherwise.}
+        \end{cases}
+    \end{equation}
+\end{itemize}
+
+\section{Two-Stage Pipelined FSM for 100 MHz Timing Closure}
+
+Evaluating the vertical bounding box, comparing it against ten tile ranges, and driving ten 64-bit FIFO write ports in a single clock cycle would create an excessive combinational path at $100\,\text{MHz}$. \texttt{spScheduler} therefore splits instruction dispatch into a 2-state pipelined FSM (\texttt{sch\_fsm}) with states \texttt{request} and \texttt{schedule}:
+
+\begin{enumerate}
+    \item \textbf{Stage 1 (\texttt{request}):} Clears \texttt{fifo\_we\_vector} to all zeros. When no FIFO is full and $\texttt{instr\_valid\_axi} = 1$, the FSM registers the instruction word and pre-decoded vertical bounds into pipeline registers:
+    \begin{align*}
+        \texttt{instr\_reg} &\Leftarrow \texttt{instr\_word\_axi}, \\
+        \texttt{y\_min\_reg} &\Leftarrow \texttt{unsigned(y\_min)}, \qquad
+        \texttt{y\_max\_reg} \Leftarrow \texttt{unsigned(y\_max)},
+    \end{align*}
+    and transitions to \texttt{schedule}.
+    \item \textbf{Stage 2 (\texttt{schedule}):} Drives $\texttt{sch\_instr\_vector}(i) \Leftarrow \texttt{instr\_reg}$ unconditionally to all ten FIFO data inputs and generates the 10-bit write-enable mask \texttt{fifo\_we\_vector} in parallel. For broadcast opcodes, all ten bits are set to \texttt{'1'}. For spatially filtered opcodes, ten independent combinational interval-overlap comparators execute in parallel (eliminating any sequential priority chain):
+    \begin{equation}\label{eq:tile_overlap}
+        \texttt{fifo\_we\_vector}(i) =
+        \begin{cases}
+            1 & \text{if } i < 9,\; \texttt{y\_max\_reg} \ge 24i \land \texttt{y\_min\_reg} \le 24i + 23, \\
+            1 & \text{if } i = 9,\; \texttt{y\_max\_reg} \ge 216, \\
+            0 & \text{otherwise.}
+        \end{cases}
+    \end{equation}
+    On the next rising clock edge, the FSM returns unconditionally to \texttt{request}, while the selected FIFOs commit \texttt{sch\_instr\_vector(i)} on that same edge.
+\end{enumerate}
+
+The special-case check $\texttt{y\_max\_reg} \ge 216$ on the last tile ($i = 9$, \texttt{Y\_TILE\_START(9)} $= 216$) routes any primitive extending into or past the bottom strip (e.g., off-screen vertices with $y \ge 240$) to Tile~9, where \texttt{spEXEC} clips any out-of-range pixels.
+
+\section{Lossless FIFO-Full Backpressure}
+
+Instruction acceptance from the upstream AXI4-Stream bridge is controlled by the combinational handshake output \texttt{instr\_req\_sc}:
+\begin{equation}\label{eq:backpressure}
+    \texttt{instr\_req\_sc} = \texttt{'1'} \iff
+    \begin{aligned}[t]
+        &(\texttt{state} = \texttt{request}) \;\land\; (\texttt{unsigned(fifo\_full\_vector)} = 0) \\
+        &\land\; (\texttt{unsigned(fifo\_we\_vector)} = 0).
+    \end{aligned}
+\end{equation}
+
+Gating \texttt{instr\_req\_sc} on \textbf{both} $\texttt{fifo\_full\_vector} = 0$ and $\texttt{fifo\_we\_vector} = 0$ prevents a subtle 1-cycle race condition during FIFO-full transitions:
+\begin{itemize}
+    \item When \texttt{sch\_fsm} transitions from \texttt{schedule} back to \texttt{request}, the newly registered \texttt{fifo\_we\_vector} bits remain asserted for one clock cycle while the target \texttt{sc\_fifo} instances latch the instruction and increment \texttt{fifo\_cnt}.
+    \item Consider a FIFO holding $14$ entries ($\texttt{FIFO\_DEPTH} - 1$) when a write is pending. During that first cycle back in \texttt{request}, \texttt{fifo\_cnt} has not yet incremented to $15$, so \texttt{fifo\_full\_vector} is still zero and will only assert on the following clock edge.
+    \item Without the $\texttt{unsigned(fifo\_we\_vector)} = 0$ guard, \texttt{instr\_req\_sc} would assert prematurely for one cycle, causing the AXI-Stream bridge to present a new 64-bit word on the exact cycle the FIFO becomes full---resulting in a lost instruction.
+\end{itemize}
+
+By holding \texttt{instr\_req\_sc} low for one cycle until all pending FIFO writes settle and \texttt{fifo\_we\_vector} returns to zero, \texttt{fifo\_full\_vector} is guaranteed to reflect the true post-write occupancy before the next word is requested. Whenever any single FIFO reaches 15 entries, \texttt{instr\_req\_sc} stays deasserted, propagating clean lossless backpressure upstream to \texttt{myaxistream} and the AXI DMA controller until a core consumes an entry and frees space.

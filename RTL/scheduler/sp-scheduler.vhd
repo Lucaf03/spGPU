@@ -33,7 +33,6 @@ architecture RTL of spScheduler is
 	signal y1, y2, y3, r     : std_logic_vector(N_pixel-1 downto 0);
 	signal y_max, y_min      : std_logic_vector(N_pixel-1 downto 0);
 
-	-- Registri di pipeline tra request (pre_decode) e schedule (tile dispatch) per 100 MHz timing closure
 	signal instr_reg         : std_logic_vector(INSTR_LENGTH-1 downto 0);
 	signal y_min_reg         : unsigned(N_pixel-1 downto 0);
 	signal y_max_reg         : unsigned(N_pixel-1 downto 0);
@@ -70,7 +69,6 @@ begin
 	y3 <= instr_word_axi(((6*N_pixel)+N_opcode)-1 downto ((5*N_pixel)+N_opcode));
 	r  <= instr_word_axi(((3*N_pixel)+N_opcode)-1 downto ((2*N_pixel)+N_opcode)); -- Radius (r)
 
-	-- Bug #2 fix: non richiedere una nuova parola finche' una scrittura FIFO e' ancora pendente
 	instr_req_sc <= '1' when (state = request and unsigned(fifo_full_vector) = 0 and unsigned(fifo_we_vector) = 0) else '0';
 
 	GEN_FIFO: for i in 0 to N_cores-1 generate
@@ -161,7 +159,7 @@ begin
 					end loop;
 
 					case instr_reg(3 downto 0) is
-						when "0000" | "0111" | "1000" => -- NOP | SETCOLOR | SWAP_BUFFERS (broadcast)
+						when "0000" | "0111" | "1000" | "1001" => -- NOP | SETCOLOR | SWAP_BUFFERS | SETBACKGROUND (broadcast)
 							fifo_we_vector <= (others => '1');
 
 						when "0001" | "0010" | "0011" | "0100" | "0101" | "0110" =>

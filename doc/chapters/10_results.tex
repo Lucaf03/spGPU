@@ -1,0 +1,128 @@
+\chapter{Implementation Results and Benchmarks}\label{chap:results}
+
+This chapter reports verified post-implementation (post-route) FPGA synthesis for both the single-core (\texttt{spGPUs}) and 10-core multicore (\texttt{spGPU}) architectures on the Digilent PYNQ-Z1 (\texttt{xc7z020clg400-1}, Vivado 2023.1). It then documents the objective bare-metal benchmark methodology, workload suite, and measurement tables for on-board FPS evaluation.
+
+\section{FPGA Resource Utilization}
+
+Table~\ref{tab:fpga_util_timing} compares post-route resource utilization between the 1-core and 10-core implementations. Both bitstreams operate the GPU core domain at $100.0\,\text{MHz}$ (\texttt{clk\_100}), the VGA pixel domain at $25.0\,\text{MHz}$ (\texttt{clk\_25}), and the HDMI TMDS serializer at $125.0\,\text{MHz}$ DDR.
+
+\begin{table}[htbp]
+\centering
+\caption{Post-implementation resource utilization and timing comparison on \texttt{xc7z020clg400-1} (Vivado 2023.1).}
+\label{tab:fpga_util_timing}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Resource / Timing Metric} & \textbf{Available} & \textbf{Single-Core (1)} & \textbf{Multicore (10)} & \textbf{Ratio / $\Delta$} \\
+\midrule
+Slice LUTs (Total) & 53,200 & 3,460 (6.50\%) & 25,203 (47.37\%) & $7.28\times$ \\
+\quad LUT as Logic & 53,200 & 3,361 (6.32\%) & 25,104 (47.19\%) & $7.47\times$ \\
+\quad LUT as Shift Register (SRL) & 17,400 & 97 & 97 & $1.00\times$ \\
+\quad LUT as Distributed RAM & 17,400 & 2 & 2 & $1.00\times$ \\
+Slice Registers (Flip-Flops) & 106,400 & 2,981 (2.80\%) & 21,386 (20.10\%) & $7.17\times$ \\
+\quad Register as Latch & 106,400 & 0 (0.00\%) & 0 (0.00\%) & $0$ \\
+Block RAM Tiles (Total) & 140 & 88.5 (63.21\%) & 86.5 (61.79\%) & $-2.0$ tiles \\
+\quad \texttt{RAMB36E1} & 140 & 88 & 81 & $-7$ \\
+\quad \texttt{RAMB18E1} & 280 & 1 & 11 & $+10$ \\
+DSP48E1 Slices & 220 & 0 (0.00\%) & 0 (0.00\%) & $0$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Benchmark Methodology and Test Suite}
+
+To evaluate single-core versus 10-core performance objectively across diverse rendering patterns, five bare-metal C benchmarks were developed and compiled into binary-compatible executables (identical ELF runs on both bitstreams).
+
+\subsection{Measurement Methodology}
+
+Every benchmark collects synchronized hardware and software telemetry over UART:
+\begin{itemize}
+    \item \textbf{\texttt{FPS\_HW}:} Exact hardware swap count per $1.000\,\text{s}$ window ($10^8$ clock cycles) captured by \texttt{spANALYZER} via GIC IRQ~61 and read from \texttt{axi\_gpio\_0} (with a $1.05\,\text{s}$ GPIO polling fallback).
+    \item \textbf{\texttt{FPS\_SW} and Frame Time:} Continuous frame rate and \texttt{min}/\texttt{avg}/\texttt{max} frame latency ($0.01\,\text{ms}$ resolution) timed on the ARM Cortex-A9 using the $325\,\text{MHz}$ Global Timer (\texttt{XTime}).
+    \item \textbf{Derived Throughput:} Effective primitive rate (\texttt{prim/s}) and pixel fill-rate (\texttt{Mpx/s}) computed from the exact per-frame primitive and pixel workload.
+    \item \textbf{Operating Modes:} Standalone benchmarks are run with \texttt{SW0 = DOWN} (uncapped, \texttt{LD0} OFF) to measure peak raw GPU speed and with \texttt{SW0 = UP} (VSYNC $60\,\text{Hz}$, \texttt{LD0} ON) to verify tear-free hardware frame pacing.
+\end{itemize}
+
+\subsection{Benchmark Suite Overview}
+
+Table~\ref{tab:benchmark_suite} summarizes all five benchmarks, including the six rotating scenes executed by \path{bench5_suite_auto}.
+
+\begin{table}[htbp]
+\centering
+\caption{Overview of the bare-metal spGPU benchmark suite.}
+\label{tab:benchmark_suite}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}llrrX@{}}
+\toprule
+\textbf{Benchmark / Scene} & \textbf{Target Units} & \textbf{Prim/f} & \textbf{Pixels/f} & \textbf{Workload Characteristics} \\
+\midrule
+\texttt{bench1\_triangles} & \texttt{EDGE\_FILL} & 200 & 660k & 20 tile-local filled triangles/tile ($300 \times 22$ bbox); $10\times$ parallel fill-rate test. \\
+\texttt{bench2\_circles} & \texttt{F\_CIRCLE} & 2,030 & 3.34M & 2,000 discs ($r=23$) + 30 shading discs across 5 two-tile bands; $5\times$ band parallelism. \\
+\texttt{bench3\_mixed\_scene} & Tri/Lin/Cir & 820 & 612k & 10 horizontal tile-local strips: 120 triangles + 300 lines + 400 circles ($r=10$). \\
+\texttt{bench4\_mixed\_vertical} & Tri/Lin/Cir & 820 & 588k & $90^\circ$ vertical twin of \texttt{bench3} in 10 columns crossing all 10 tiles (non-tile-optimized stress). \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{\texttt{bench5\_suite\_auto} --- Automated rotating 6-scene suite (\texttt{BENCH\_DURATION\_SEC = 10\,s}, $1\,\text{s}$ warm-up excluded):}} \\
+\quad \texttt{S1-STARFIELD} & Pix/Lin/DMA & 672 & 9.2k & 480 \texttt{DrawPixel} + 180 warp lines + 12 HUD prims; DMA/issue-rate bound. \\
+\quad \texttt{S2-RADAR} & \texttt{CIRCLE}/\texttt{LINE} & 1,080 & 192k & 600 hollow circles ($r=10\dots 95$) + 480 rotating wireframe chords. \\
+\quad \texttt{S3-ZDEPTH} & Z-Buffer & 320 & 340k & 160 $Z=7$ sphere pillars + 160 weaving tile-local triangles ($Z \in [2, 13]$). \\
+\quad \texttt{S4-KALEIDO} & \texttt{EDGE\_FILL} & 320 & 915k & 32 tile-local filled triangles/tile ($260 \times 22$); peak $10\times$ tile-parallel mosaic. \\
+\quad \texttt{S5-SOLAR} & \texttt{F\_CIRCLE} & 562 & 3.58M & Giant cross-tile planets ($r=20\dots 72$) + orbits; heavy multi-tile disc fill. \\
+\quad \texttt{S6-MEGATRI} & \texttt{EDGE\_FILL} & 36 & 720k & 36 full-screen rotating CW/CCW giant triangles; worst-case full-screen bbox. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Experimental FPS Results}
+
+Tables~\ref{tab:results_standalone} and~\ref{tab:results_suite} provide the structured measurement templates for recording live on-board UART results ($10\,\text{s}$ steady-state averages) comparing the Single-Core and 10-Core Multicore bitstreams on the PYNQ-Z1. Placeholder entries (\texttt{--}) are left blank for experimental measurements.
+
+\begin{table}[htbp]
+\centering
+\caption{Standalone benchmark results (\texttt{bench1}--\texttt{bench4}): $10\,\text{s}$ steady-state averages on PYNQ-Z1.}
+\label{tab:results_standalone}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabular}{@{}lc cc cc c@{}}
+\toprule
+& \textbf{Mode} & \multicolumn{2}{c}{\textbf{Single-Core (1 Core)}} & \multicolumn{2}{c}{\textbf{Multicore (10 Cores)}} & \textbf{Speedup} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+\textbf{Benchmark} & \textbf{(VSYNC)} & \textbf{$\text{FPS}_{\text{HW}}$} & \textbf{Frame (ms)} & \textbf{$\text{FPS}_{\text{HW}}$} & \textbf{Frame (ms)} & \textbf{(MC/SC)} \\
+\midrule
+\multirow{2}{*}{\texttt{bench1\_triangles}}      & OFF & 72 & 14.01 & 705 & 1.40 & 9.8x \\
+                                                 & ON   & 60 & 16.72 & 60 & 16.72 & 1.0x \\
+\addlinespace[3pt]
+\multirow{2}{*}{\texttt{bench2\_circles}}        & OFF & 24 & 42.37 & 139 & 7.16 & 5.8x \\
+                                                 & ON   & 20 & 50.18 & 60 & 16.72 & 3.0x \\
+\addlinespace[3pt]
+\multirow{2}{*}{\texttt{bench3\_mixed\_scene}}   & OFF & 85 & 11.68 & 298 & 3.34 & 3.5x \\
+                                                 & ON   & 60 & 16.72 & 60 & 16.72 & 1.0x \\
+\addlinespace[3pt]
+\multirow{2}{*}{\texttt{bench4\_mixed\_vertical}}& OFF & 85 & 11.68 & 285 & 3.48 & 3.35x \\
+                                                 & ON   & 60 & 16.72 & 60 & 16.72 & 1.0x \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Automated 6-workload suite results (\texttt{bench5\_suite\_auto}, uncapped \texttt{SW0 = DOWN}): phase averages on PYNQ-Z1.}
+\label{tab:results_suite}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabular}{@{}lc cc cc c@{}}
+\toprule
+& \textbf{Mode} & \multicolumn{2}{c}{\textbf{Single-Core (1 Core)}} & \multicolumn{2}{c}{\textbf{Multicore (10 Cores)}} & \textbf{Speedup} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+\textbf{Scene} & \textbf{(VSYNC)} & \textbf{$\text{FPS}_{\text{HW}}$} & \textbf{Frame (ms)} & \textbf{$\text{FPS}_{\text{HW}}$} & \textbf{Frame (ms)} & \textbf{(MC/SC)} \\
+\midrule
+\texttt{S1-STARFIELD} & OFF & 259 & 3.86 & 323 & 3.09 & 1.25x \\
+\texttt{S2-RADAR}     & OFF & 192 & 5.20 & 255 & 4.43 & 1.33x \\
+\texttt{S3-ZDEPTH}    & OFF & 134 & 7.44 & 722 & 1.38 & 5.39x \\
+\texttt{S4-KALEIDO}   & OFF & 52 & 19.31 & 515 & 1.94 & 9.90x \\
+\texttt{S5-SOLAR}     & OFF & 33 & 30.0 & 161 & 6.20 & 4.88x \\
+\texttt{S6-MEGATRI}   & OFF & 99 & 10.13 & 605 & 1.65 & 6.11x \\
+\bottomrule
+\end{tabular}
+\end{table}

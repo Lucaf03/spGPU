@@ -21,6 +21,7 @@ entity tile is
         x_r, y_r     : in std_logic_vector(VIDEO_PIXEL-1 downto 0);
         tile_index   : in std_logic_vector(3 downto 0);
         data_w       : in std_logic_vector(14 downto 0);
+        bg_color     : in std_logic_vector(14 downto 0) := (others => '1');
         z_w          : in std_logic_vector(N_Z-1 downto 0);
         data_r       : out std_logic_vector(14 downto 0)
      );
@@ -33,7 +34,7 @@ architecture Behavioral of tile is
     type mem_type is array (0 to 2*FB_SIZE-1) of std_logic_vector(14 downto 0);
     signal VRAM : mem_type;
 
-    -- Z-Buffer ZRAM
+    -- Z-Buffer ZRAM 
     type z_mem_type is array (0 to FB_SIZE-1) of std_logic_vector(N_Z-1 downto 0);
     signal ZRAM : z_mem_type := (others => (others => '1'));
 
@@ -41,9 +42,10 @@ architecture Behavioral of tile is
     attribute ram_style of VRAM : signal is "block";
     attribute ram_style of ZRAM : signal is "block";
 
-    signal state      : integer range 0 to 3 := 0;
-    signal current_fb : std_logic := '0';
-    signal normal     : std_logic := '0';
+    signal state            : integer range 0 to 3 := 0;
+    signal current_fb       : std_logic := '0';
+    signal normal           : std_logic := '0';
+    signal bg_color_latched : std_logic_vector(14 downto 0) := (others => '1');
 
     signal clear_cnt       : unsigned(12 downto 0) := (others => '0');
     signal offset_w        : unsigned(13 downto 0);
@@ -90,6 +92,7 @@ begin
         end if;
     end process sync_proc;
 
+    -- Calcolo coordinate locali tile (tile_index * 24 = tile_index*16 + tile_index*8)
     y_offset <= shift_left(resize(unsigned(tile_index), VIDEO_PIXEL), 4) +
                 shift_left(resize(unsigned(tile_index), VIDEO_PIXEL), 3);
 
@@ -107,6 +110,7 @@ begin
                  shift_left(resize(y_w_local, 13), 6) +
                  resize(unsigned(x_w), 13);
 
+    -- Double buffering offsets
     offset_w <= to_unsigned(FB_SIZE, 14) when current_fb = '0' else (others => '0');
     offset_r <= to_unsigned(FB_SIZE, 14) when current_fb = '1' else (others => '0');
 
@@ -119,7 +123,7 @@ begin
 
     vram_wr_addr <= (resize(addr_w_s2, 14) + offset_w) when normal = '1'
                     else (resize(clear_cnt, 14) + offset_w);
-    vram_wr_data <= data_w_s2 when normal = '1' else "111111111111111";
+    vram_wr_data <= data_w_s2 when normal = '1' else bg_color_latched;
     vram_wr_en   <= pixel_wr_en when normal = '1' else
                     '1' when state = 2 else '0';
 
@@ -127,6 +131,7 @@ begin
     z_wr_data    <= z_w_s2 when normal = '1' else (others => '1');
     z_wr_en      <= pixel_wr_en when normal = '1' else
                     '1' when state = 2 else '0';
+
 
     pipe_stage1 : process(clock_w, rst)
     begin
@@ -156,11 +161,12 @@ begin
     rst_fsm : process(clock_w, rst)
     begin
         if rst = '1' then
-            normal     <= '0';
-            swapped    <= '0';
-            state      <= 0;
-            current_fb <= '0';
-            clear_cnt  <= (others => '0');
+            normal           <= '0';
+            swapped          <= '0';
+            state            <= 0;
+            current_fb       <= '0';
+            clear_cnt        <= (others => '0');
+            bg_color_latched <= (others => '1');
         elsif rising_edge(clock_w) then
             case state is
                 when 0 => -- Scrittura nel back buffer
@@ -177,13 +183,14 @@ begin
                     clear_cnt <= (others => '0');
                     normal    <= '0';
                     if (v_sync_sync = '0') or (vsync_en = '0') then
-                        state      <= 2;
-                        current_fb <= not current_fb; -- SWAP!
+                        state            <= 2;
+                        current_fb       <= not current_fb; -- SWAP!
+                        bg_color_latched <= bg_color;
                     else
                         state <= 1;
                     end if;
 
-                when 2 => -- Pulizia back buffer a bianco + reset Z-Buffer a 15
+                when 2 => -- Pulizia back buffer 
                     if clear_cnt = to_unsigned(FB_SIZE - 1, 13) then
                         state   <= 3;
                         swapped <= '1';
@@ -195,7 +202,7 @@ begin
                         swapped   <= '0';
                     end if;
 
-                when 3 => -- Attende rilascio fb_swap
+                when 3 => 
                     swapped <= '0';
                     normal  <= '1';
                     if fb_swap = '0' then

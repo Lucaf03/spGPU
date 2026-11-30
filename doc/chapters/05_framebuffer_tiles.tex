@@ -1,0 +1,116 @@
+\chapter{Framebuffer, Tiles, and Z-Buffer}\label{chap:framebuffer_tiles}
+
+The memory subsystem stores the active pixel image and per-pixel depth information while decoupling the $100\,\text{MHz}$ rendering domain from the $25\,\text{MHz}$ display scanout domain. Both the single-core variant (\texttt{frame\_buffer.vhd}) and the 10-core tiled architecture (\texttt{tile.vhd}) share the same RGB555 color format, 4-bit synchronous BRAM Z-buffer pipeline, and blocking swap/auto-clear state machine, differing primarily in spatial granularity and write fanout.
+
+\section{Memory Organization and Multiplier-Free Addressing}
+
+The logical rendering resolution is $320 \times 240$ pixels ($76{,}800$ pixels per frame). Each pixel is stored as a 15-bit RGB555 word (\texttt{data\_w[14:0]}, 5 bits per channel) paired with a 4-bit unsigned depth value (\texttt{z\_w[3:0]}, where $Z = 0$ is nearest to the viewer and $Z = 15$ is farthest).
+
+Both the color memory (\texttt{VRAM}) and the depth buffer (\texttt{ZRAM}) are explicitly mapped to synchronous Simple Dual-Port (SDP) Block RAM using the Vivado synthesis attribute \texttt{ram\_style = "block"}. This avoids distributed LUTRAM inference for pixel and depth arrays, keeping slice logic free for the compute cores and ensuring predictable routing delays at $100\,\text{MHz}$.
+
+Linear pixel addressing converts 2D coordinates $(x, y)$ into a 1D memory index without instantiating any multiplier. Because the horizontal width $320 = 256 + 64 = 2^8 + 2^6$, the address computation reduces to two wired bit-shifts and two adders:
+\begin{equation}\label{eq:linear_addr}
+    \text{Addr}(x, y) = 320 \cdot y + x = (y \ll 8) + (y \ll 6) + x.
+\end{equation}
+
+In the 10-core tiled architecture, each tile $i \in \{0, \dots, 9\}$ covers 24 scanlines. Its vertical base offset is also computed without multipliers since $24 = 16 + 8$:
+\begin{equation}\label{eq:tile_offset}
+    y_{\text{offset}}(i) = 24 \cdot i = (i \ll 4) + (i \ll 3).
+\end{equation}
+Inside \texttt{tile.vhd}, incoming write and read coordinates are tested against the strip bounds $y_{\text{offset}} \le y < y_{\text{offset}} + 24$ (generating \texttt{hit\_w} and \texttt{hit\_r}), translated to $y_{\text{local}} = y - y_{\text{offset}} \in [0, 23]$, and then mapped via Equation~\eqref{eq:linear_addr}.
+
+\section{Full-Screen Framebuffer vs.\ Horizontal Tiles}
+
+Table~\ref{tab:fb_vs_tile} contrasts the unified single-core \texttt{frame\_buffer} with the 10-tile multicore organization.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparison between the single-core full-screen framebuffer and the 10-core tiled memory subsystem.}
+\label{tab:fb_vs_tile}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.3cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Parameter} & \textbf{Single-Core (\texttt{frame\_buffer})} & \textbf{Multi-Core ($10\times$ \texttt{tile})} \\
+\midrule
+Partitioning & $1 \times (320 \times 240)$ full screen & $10 \times (320 \times 24)$ horizontal strips \\
+\texttt{FB\_SIZE} (pixels / unit) & $76{,}800$ & $7{,}680$ per tile ($76{,}800$ total) \\
+VRAM depth ($2\times$ double buf.) & $153{,}600 \times 15$-bit & $15{,}360 \times 15$-bit per tile \\
+ZRAM depth & $76{,}800 \times 4$-bit & $7{,}680 \times 4$-bit per tile \\
+Address width (local / VRAM) & 17-bit / 18-bit & 13-bit / 14-bit \\
+Write pipeline stages & 3 stages (dedicated Stage-3 VRAM register) & 2 stages (direct Stage-2 VRAM write) \\
+Auto-clear latency ($100\,\text{MHz}$) & $76{,}800$ cycles ($768.0\,\mu\text{s}$) & $7{,}680$ cycles in parallel ($76.8\,\mu\text{s}$, $10\times$ faster) \\
+GPU BRAM usage & $87$ \texttt{RAMB36E1} ($87.0$ tiles) & $80$ \texttt{RAMB36E1} $+ 10$ \texttt{RAMB18E1} ($85.0$ tiles) \\
+Total SoC BRAM (incl.\ DMA) & $88.5$ BRAM tiles ($63.21\%$) & $86.5$ BRAM tiles ($61.79\%$) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+
+\section{Double Buffering and Display Readout}
+
+To eliminate screen tearing, \texttt{VRAM} allocates two complete frame buffers of size \texttt{FB\_SIZE} words ($2 \times \texttt{FB\_SIZE}$ total) managed by a single toggle bit \texttt{current\_fb}:
+\begin{itemize}
+    \item When $\texttt{current\_fb} = 0$, rendering writes to the upper bank ($\texttt{offset\_w} = \texttt{FB\_SIZE}$) while display scanout reads from the lower bank ($\texttt{offset\_r} = 0$).
+    \item When $\texttt{current\_fb} = 1$, the roles invert ($\texttt{offset\_w} = 0$, $\texttt{offset\_r} = \texttt{FB\_SIZE}$).
+\end{itemize}
+
+Because \texttt{VRAM} is inferred as a dual-clock Simple Dual-Port BRAM, Port~A serves pixel writes on \texttt{clock\_w} ($100\,\text{MHz}$) and Port~B serves continuous raster scanout on \texttt{clock\_r} ($25\,\text{MHz}$) with zero bus contention or cross-domain arbitration.
+
+The display controller (\texttt{vga\_struct.vhd} and \texttt{counter\_pixel.vhd}) drives a standard $640 \times 480$ @ $60\,\text{Hz}$ video stream ($800 \times 525$ total clocks per frame at $25\,\text{MHz}$: $H_{\text{FP}}=16$, $H_{\text{SYNC}}=96$, $H_{\text{BP}}=48$; $V_{\text{FP}}=10$, $V_{\text{SYNC}}=2$, $V_{\text{BP}}=33$). Hardware $2\times$ nearest-neighbor upscaling from $320 \times 240$ to $640 \times 480$ requires zero line buffers: \texttt{vga\_struct.vhd} simply discards the least-significant bit of each 10-bit VGA counter (\texttt{h\_coord <= h\_coord\_int(9 downto 1)}, \texttt{v\_coord <= v\_coord\_int(9 downto 1)}).
+
+Because the BRAM read port has a 1-cycle synchronous latency on \texttt{pixelclock}, \texttt{vga\_struct.vhd} registers \texttt{video\_active}, \texttt{h\_sync}, and \texttt{v\_sync} through a 1-cycle alignment stage (\texttt{align\_proc}) so synchronization pulses remain phase-locked with pixel data. Each 15-bit RGB555 pixel is expanded to 24-bit RGB888 by replicating the upper three MSBs of each 5-bit component into its lower three LSBs ($C[4:0] \,\|\, C[4:2]$).
+
+\section{Synchronous BRAM Z-Buffer and RAW Forwarding}
+
+Hidden-surface removal is performed in hardware at $100\,\text{MHz}$ using a 2-stage synchronous read-modify-write pipeline backed by \texttt{ZRAM}.
+
+
+Implementing the $76{,}800 \times 4$-bit depth buffer in asynchronous distributed LUTRAM would consume several thousand LUTs and introduce severe routing congestion that prevents $100\,\text{MHz}$ timing closure. Conversely, placing \texttt{ZRAM} in synchronous BRAM imposes a 1-cycle read latency, which creates a Read-After-Write (RAW) data hazard whenever a rasterizer writes to the same pixel address on two consecutive clock cycles (the BRAM read for pixel $k+1$ occurs before pixel $k$'s updated depth is committed).
+
+The pipeline resolves both constraints cleanly:
+\begin{enumerate}
+    \item \textbf{Stage 1 (ZRAM Read and Hazard Detection):} On the rising edge of \texttt{clock\_w}, \texttt{zram\_proc} reads \texttt{z\_rd\_data <= ZRAM(address\_w)} while \texttt{pipe\_stage1} latches the pixel metadata (\texttt{addr\_w\_s2}, \texttt{data\_w\_s2}, \texttt{z\_w\_s2}) and the write qualifier (\texttt{enb\_s2 <= enb and hit\_w and normal} in \texttt{tile.vhd}, or \texttt{enb and normal} in \texttt{frame\_buffer.vhd}). Simultaneously, the RAW comparator checks whether Stage~2 is currently writing to the exact same address:
+    \begin{align*}
+        \texttt{z\_fwd\_hit} &\Leftarrow (\texttt{z\_wr\_en} = 1) \land (\texttt{z\_wr\_addr} = \texttt{address\_w}), \\
+        \texttt{z\_fwd\_val} &\Leftarrow \texttt{z\_wr\_data}.
+    \end{align*}
+    \item \textbf{Stage 2 (Forwarding, Depth Test, and Conditional Update):} The effective stored depth is selected by the 1-cycle bypass multiplexer:
+    \[
+        \texttt{z\_current} =
+        \begin{cases}
+            \texttt{z\_fwd\_val} & \text{if } \texttt{z\_fwd\_hit} = 1, \\
+            \texttt{z\_rd\_data} & \text{otherwise.}
+        \end{cases}
+    \]
+    The depth comparator evaluates $\texttt{z\_pass} = (\texttt{z\_w\_s2} \le \texttt{z\_current})$, so closer or equal-depth fragments pass (preserving painter's order on coplanar primitives). When $\texttt{pixel\_wr\_en} = \texttt{enb\_s2} \land \texttt{z\_pass} \land \texttt{normal}$ is asserted, both \texttt{ZRAM} and \texttt{VRAM} update atomically (with the extra Stage-3 register on \texttt{VRAM} in \texttt{frame\_buffer.vhd}).
+\end{enumerate}
+
+\section{Blocking Swap, Auto-Clear FSM, and Hardware Backpressure}
+
+Frame buffer swaps and background/depth clears are executed autonomously by a 4-state finite state machine (\texttt{rst\_fsm}) clocked at $100\,\text{MHz}$. Because \texttt{v\_sync} originates in the $25\,\text{MHz}$ display clock domain, it first passes through a 2-flip-flop CDC synchronizer (\texttt{v\_sync\_meta} $\to$ \texttt{v\_sync\_sync}) before entering the FSM.
+
+\begin{table}[htbp]
+\centering
+\caption{States and outputs of the swap and auto-clear FSM (\texttt{rst\_fsm}).}
+\label{tab:swap_fsm}
+\small
+\begin{tabularx}{\textwidth}{c l c c c >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{State} & \textbf{Phase} & \texttt{normal} & \texttt{swapped} & \textbf{Mem Wr} & \textbf{Transition Condition and Action} \\
+\midrule
+0 & Drawing & \texttt{'1'} & \texttt{'0'} & Pixel & Normal rendering into back buffer; moves to State~1 when $\texttt{fb\_swap} = 1$. \\
+1 & Swap Wait & \texttt{'0'} & \texttt{'0'} & None & Resets $\texttt{clear\_cnt} \leftarrow 0$; waits for $(\texttt{v\_sync\_sync} = 0) \lor (\texttt{vsync\_en} = 0)$, then toggles \texttt{current\_fb} and enters State~2. \\
+2 & Auto-Clear & \texttt{'0'} & \texttt{'0'}$\to$\texttt{'1'} & Clear & Sweeps $\texttt{clear\_cnt} = 0 \dots \texttt{FB\_SIZE}-1$, writing \texttt{0x7FFF} (white) to back VRAM and \texttt{0xF} ($Z=15$) to ZRAM; on final pixel asserts $\texttt{swapped} \leftarrow 1$, $\texttt{normal} \leftarrow 1$, enters State~3. \\
+3 & Release & \texttt{'1'} & \texttt{'0'} & Pixel & Waits for $\texttt{fb\_swap} = 0$ handshake deassertion before returning to State~0. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two implementation details in Table~\ref{tab:swap_fsm} are critical for correctness:
+\begin{itemize}
+    \item \textbf{Zero spurious writes during wait:} Clear writes (\texttt{vram\_wr\_en} and \texttt{z\_wr\_en} when $\texttt{normal}=0$) are gated strictly on $\texttt{state} = 2$. While waiting in State~1 for vertical blanking, no memory writes occur, preventing corruption of address~0 (pixel $(0,0)$).
+    \item \textbf{Hardware VSYNC bypass (\texttt{SW0}):} The external slide switch \texttt{SW0} drives \texttt{vsync\_en} (synchronized via a 2-FF stage in \texttt{sp-gpu.vhd}). With $\texttt{vsync\_en} = 1$, State~1 waits for $\texttt{v\_sync\_sync} = 0$ to lock frame swaps to $60\,\text{Hz}$ vertical blanking without tearing. With $\texttt{vsync\_en} = 0$, State~1 exits immediately on the next cycle, enabling uncapped maximum-FPS benchmarking.
+\end{itemize}
+
+\paragraph{Blocking Backpressure Chain.}
+When a core decodes a \texttt{SWAP\_BUFFERS} instruction, \texttt{spPIPE} transitions to its \texttt{drawing} state and deasserts \texttt{instr\_req}, halting further instruction fetches. Inside \texttt{spEXEC}, the \texttt{swap\_instr} FSM asserts $\texttt{fb\_swap} = 1$ and blocks in its wait state until the framebuffer pulses $\texttt{swapped} = 1$ at the end of State~2, only then asserting \texttt{finish\_exec} to release \texttt{spPIPE}. While the core is blocked during vertical blanking and the autonomous clear ($76.8\,\mu\text{s}$ in multicore or $768\,\mu\text{s}$ in single-core), any subsequent instructions queue inside the scheduler FIFO (or AXI-Stream bridge) until full; once full, the interface deasserts \texttt{S\_AXIS\_TREADY}, automatically stalling the AXI DMA MM2S stream without software polling or dropped commands.

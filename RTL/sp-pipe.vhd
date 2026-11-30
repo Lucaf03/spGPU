@@ -23,6 +23,7 @@ port(
 	dec_instr_o             : out instr_isa;
 	x1, y1, x2, y2, x3, y3  : out std_logic_vector(N_pixel-1 downto 0);
 	color                   : out std_logic_vector(N_color-1 downto 0);
+	bg_color                : out std_logic_vector(N_color-1 downto 0);
 	z_o                     : out std_logic_vector(N_z-1 downto 0);
 	acc_enable_vec          : out std_logic_vector(N_Accelerators-1 downto 0); --1Pixel|2Line|3Triangle|4Filled Triangle|5Circle|6Filled Circle
 	acc_busy_vec 			: out std_logic_vector(N_Accelerators-1 downto 0);
@@ -39,9 +40,11 @@ architecture RTL of spPIPE is
 	signal opcode       : std_logic_vector(N_opcode-1 downto 0);
 	signal instr_req_int : std_logic;
 	signal color_int : std_logic_vector(N_color-1 downto 0);
+	signal bg_color_int : std_logic_vector(N_color-1 downto 0) := (others => '1');
 begin
    
     color <= color_int;
+    bg_color <= bg_color_int;
 	opcode <= instr(N_opcode-1 downto 0); 
 	instr_o <= instr;
 	dec_instr_o <= dec_instr;
@@ -53,6 +56,7 @@ begin
 			instr_req_int <= '0';
 			state <= normal;
 			z_o <= (others => '0');
+			bg_color_int <= (others => '1');
 		elsif rising_edge(clk) then
 			case state is 
 				when normal =>
@@ -184,6 +188,20 @@ begin
 								x3             <= (others => '0');
 								y3             <= (others => '0');
 								state 		   <= drawing;	
+								acc_busy_vec   <= "000000";
+								acc_enable_vec <= "000000";
+							when "1001" =>
+								swap           <= '0';
+								dec_instr      <= SETBACKGROUND;
+								z_o            <= (others => '0');
+								x1             <= (others => '0');
+								y1             <= (others => '0');
+								x2             <= (others => '0');
+								y2             <= (others => '0');
+								x3             <= (others => '0');
+								y3             <= (others => '0');
+								state          <= normal;
+								bg_color_int   <= instr((N_color+N_opcode)-1 downto N_opcode);
 								acc_busy_vec   <= "000000";
 								acc_enable_vec <= "000000";
 							when others => 

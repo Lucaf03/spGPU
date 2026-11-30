@@ -1,13 +1,12 @@
 \begin{tikzpicture}[
     >=Stealth,
-    node distance=1.2cm and 1.5cm,
     every text node part/.style={align=center},
-    box/.style={draw=black!80, thick, rounded corners=3pt, fill=white, inner sep=6pt, font=\small},
+    box/.style={draw=black!80, thick, rounded corners=3pt, fill=white, inner sep=5pt, font=\small},
     psbox/.style={box, fill=blue!8, draw=blue!60},
     plbox/.style={box, fill=emerald!8, draw=emerald!60},
-    corebox/.style={box, fill=orange!10, draw=orange!70, minimum width=2.2cm, minimum height=0.9cm},
-    tilebox/.style={box, fill=purple!10, draw=purple!70, minimum width=2.2cm, minimum height=0.9cm},
-    bus/.style={draw=black!70, line width=1.5pt, ->},
+    corebox/.style={box, fill=orange!10, draw=orange!70, minimum width=2.6cm, minimum height=0.95cm},
+    tilebox/.style={box, fill=purple!10, draw=purple!70, minimum width=2.6cm, minimum height=1.0cm},
+    bus/.style={draw=black!70, line width=1.4pt, ->},
     sig/.style={draw=blue!70!black, thick, ->},
     intsig/.style={draw=red!80!black, thick, dashed, ->},
     subframe/.style={draw=gray!50, dashed, rounded corners=6pt, inner sep=10pt}
@@ -15,27 +14,29 @@
 
 % ==================== PROCESSING SYSTEM (PS) ====================
 \begin{scope}[local bounding box=ps_box]
-    \node[psbox, font=\bfseries\normalsize, fill=blue!15, minimum width=13cm] (ps_title) {Processing System (PS) -- Dual-Core ARM Cortex-A9 (Zynq-7000)};
-    
-    \node[psbox, below=0.6cm of ps_title.south west, anchor=north west, minimum width=3.2cm, minimum height=1.6cm] (arm_app) {
-        \textbf{Bare-Metal Application}\\
-        \footnotesize 60 FPS Physics Engine\\
-        \footnotesize Collision \& Game Loop
+    \node[psbox, font=\bfseries\normalsize, fill=blue!15, minimum width=18.2cm] (ps_title) at (0, 0) {
+        Processing System (PS) -- Dual-Core ARM Cortex-A9 @ 650 MHz (Zynq-7000)
     };
-    
-    \node[psbox, right=0.8cm of arm_app, minimum width=3.0cm, minimum height=1.6cm] (arm_lib) {
+
+    \node[psbox, minimum width=3.7cm, minimum height=1.6cm] (arm_app) at (-7.2, -1.6) {
+        \textbf{Bare-Metal App}\\
+        \footnotesize 60 FPS Render / Physics\\
+        \footnotesize \& Benchmark Loop
+    };
+
+    \node[psbox, minimum width=3.6cm, minimum height=1.6cm] (arm_lib) at (-2.6, -1.6) {
         \textbf{spGPU Driver}\\
         \footnotesize\texttt{sp\_lib.c} / \texttt{sp\_lib.h}\\
         \footnotesize 64-bit Packet Builder
     };
 
-    \node[psbox, right=0.8cm of arm_lib, minimum width=2.4cm, minimum height=1.6cm] (axi_dma) {
-        \textbf{AXI DMA}\\
-        \footnotesize Simple Mode MM2S\\
-        \footnotesize Direct Memory Stream
+    \node[box, fill=gray!12, draw=gray!70, minimum width=4.0cm, minimum height=1.6cm] (axi_dma) at (2.2, -1.6) {
+        \textbf{AXI DMA (\texttt{axi\_dma\_0})}\\
+        \footnotesize PL IP, 64-bit Simple MM2S\\
+        \footnotesize DDR via \texttt{S\_AXI\_HP0} (64-bit)
     };
 
-    \node[psbox, fill=red!10, draw=red!60, right=0.8cm of axi_dma, minimum width=2.2cm, minimum height=1.6cm] (gic) {
+    \node[psbox, fill=red!10, draw=red!60, minimum width=3.6cm, minimum height=1.6cm] (gic) at (7.2, -1.6) {
         \textbf{ARM GIC}\\
         \footnotesize Interrupt Controller\\
         \footnotesize IRQ 61 \& IRQ 62
@@ -44,98 +45,104 @@
     \draw[bus] (arm_app) -- (arm_lib);
     \draw[bus] (arm_lib) -- (axi_dma);
 \end{scope}
-\node[subframe, fit=(ps_box), label={[anchor=north west, font=\bfseries\color{blue!80!black}]above left:PS (ARM Processing System Domain)}] {};
+\node[subframe, fit=(ps_box), label={[anchor=south west, font=\footnotesize\bfseries\color{blue!80!black}]north west:PS (ARM Processing System) \& AXI DMA Data Mover}] (ps_frame) {};
 
-% ==================== INTERCONNECT ====================
-\node[box, fill=gray!20, draw=gray!70, below=1.2cm of axi_dma, minimum width=3.8cm, font=\small\bfseries] (axi_stream) {
+% ==================== PS-PL AXI BRIDGES ====================
+\node[box, fill=gray!18, draw=gray!75, minimum width=5.0cm, minimum height=1.15cm, font=\footnotesize\bfseries] (axi_stream) at (-2.8, -4.2) {
     AXI4-Stream (64-bit)\\
-    \footnotesize\texttt{s\_axis\_tdata[63:0]}, \texttt{tvalid}, \texttt{tready}
+    \scriptsize\texttt{s\_axis\_tdata[63:0]}, \texttt{tvalid}, \texttt{tready}
 };
-\draw[bus] (axi_dma) -- (axi_stream);
+\draw[bus] (axi_dma.south) -- ++(0,-0.45) -| (axi_stream.north);
+
+\node[box, fill=emerald!12, draw=emerald!70, minimum width=4.5cm, minimum height=1.15cm, font=\scriptsize] (axi_gpio) at (4.4, -4.2) {
+    \textbf{AXI GPIO (\texttt{axi\_gpio\_0})}\\
+    10-bit Input @ \texttt{0x41200000}\\
+    Telemetry Readout (\texttt{fps[9:0]})
+};
+\draw[sig, <->] (axi_gpio.north) -- node[right, font=\tiny] {\texttt{M\_AXI\_GP0} (AXI-Lite)} (axi_gpio.north |- ps_frame.south);
 
 % ==================== PROGRAMMABLE LOGIC (PL) ====================
 \begin{scope}[local bounding box=pl_box]
-    \node[plbox, fill=teal!15, font=\bfseries\normalsize, below=1.2cm of axi_stream, minimum width=15.5cm] (pl_title) {
-        Programmable Logic (PL) -- Custom spGPU Multicore Accelerator (100 MHz Core Domain)
+    \node[plbox, fill=teal!15, font=\bfseries\normalsize, minimum width=18.2cm] (pl_title) at (0, -6.3) {
+        Programmable Logic (PL) -- spGPU Multicore Accelerator (100 / 25 / 125 MHz via \texttt{clk\_wiz\_0})
     };
 
-    \node[plbox, below=0.7cm of pl_title.west, anchor=north west, minimum width=3.4cm, minimum height=1.2cm] (axi_wrap) {
-        \textbf{AXI-Stream Wrapper}\\
-        \footnotesize\texttt{myaxistream\_v1\_0}\\
-        \footnotesize Protocol Conversion FSM
+    \node[plbox, minimum width=3.8cm, minimum height=1.3cm] (axi_wrap) at (-7.1, -7.9) {
+        \textbf{AXI-Stream Bridge}\\
+        \footnotesize\texttt{myaxistream\_0}\\
+        \scriptsize 2-State Sync FSM
     };
-    \draw[bus] (axi_stream.south) -| (axi_wrap.north);
 
-    \node[plbox, fill=amber!15, draw=amber!70, right=0.8cm of axi_wrap, minimum width=4.0cm, minimum height=1.2cm] (sched) {
+    \node[plbox, fill=amber!15, draw=amber!70, minimum width=4.6cm, minimum height=1.3cm] (sched) at (-0.1, -7.9) {
         \textbf{Dynamic Scheduler}\\
         \footnotesize\texttt{spScheduler} \& 10$\times$ FIFOs\\
-        \footnotesize Bounding Box $[Y_{\min}, Y_{\max}]$
+        \scriptsize Pipelined $[Y_{\min}, Y_{\max}]$
     };
-    \draw[bus] (axi_wrap) -- node[above, font=\scriptsize] {\texttt{instr\_word[63:0]}} (sched);
+    \draw[bus] (axi_wrap.east) -- node[above, font=\scriptsize] {\texttt{instr\_word[63:0]}} (sched.west);
 
-    \node[plbox, fill=red!10, draw=red!60, right=1.2cm of sched, minimum width=3.2cm, minimum height=1.2cm] (analyzer) {
+    \node[plbox, fill=red!10, draw=red!60, minimum width=4.2cm, minimum height=1.3cm] (analyzer) at (6.7, -7.9) {
         \textbf{spANALYZER}\\
         \footnotesize 1-sec (100 MHz) Counter\\
-        \footnotesize Exact FPS Measurement
+        \scriptsize Exact Hardware FPS
     };
 
     % Core Array
-    \node[corebox, below=1.2cm of sched.south west, anchor=north] (c0) {\textbf{spCORE 0}\\ \scriptsize Tile 0 ($Y: 0..23$)};
-    \node[corebox, right=0.3cm of c0] (c1) {\textbf{spCORE 1}\\ \scriptsize Tile 1 ($Y: 24..47$)};
-    \node[font=\bfseries, right=0.3cm of c1] (cdots) {\dots};
-    \node[corebox, right=0.3cm of cdots] (c9) {\textbf{spCORE 9}\\ \scriptsize Tile 9 ($Y: 216..239$)};
+    \node[corebox] (c0) at (-5.4, -10.0) {\textbf{spCORE 0}\\ \scriptsize Tile 0 ($Y: 0..23$)};
+    \node[corebox] (c1) at (-2.0, -10.0) {\textbf{spCORE 1}\\ \scriptsize Tile 1 ($Y: 24..47$)};
+    \node[font=\bfseries] (cdots) at (0.8, -10.0) {$\cdots$};
+    \node[corebox] (c9) at (3.6, -10.0) {\textbf{spCORE 9}\\ \scriptsize Tile 9 ($Y: 216..239$)};
 
     % Tile BRAM Array
-    \node[tilebox, below=1.0cm of c0] (t0) {\textbf{Tile VRAM 0}\\ \scriptsize $320\times 24$ D-Buffer\\ \scriptsize + 4-bit Z-RAM};
-    \node[tilebox, below=1.0cm of c1] (t1) {\textbf{Tile VRAM 1}\\ \scriptsize $320\times 24$ D-Buffer\\ \scriptsize + 4-bit Z-RAM};
-    \node[font=\bfseries, below=1.3cm of cdots] (tdots) {\dots};
-    \node[tilebox, below=1.0cm of c9] (t9) {\textbf{Tile VRAM 9}\\ \scriptsize $320\times 24$ D-Buffer\\ \scriptsize + 4-bit Z-RAM};
+    \node[tilebox] (t0) at (-5.4, -11.9) {\textbf{Tile VRAM 0}\\ \scriptsize $320\times 24$ SDP BRAM\\ \scriptsize + 4-bit BRAM Z-RAM};
+    \node[tilebox] (t1) at (-2.0, -11.9) {\textbf{Tile VRAM 1}\\ \scriptsize $320\times 24$ SDP BRAM\\ \scriptsize + 4-bit BRAM Z-RAM};
+    \node[font=\bfseries] (tdots) at (0.8, -11.9) {$\cdots$};
+    \node[tilebox] (t9) at (3.6, -11.9) {\textbf{Tile VRAM 9}\\ \scriptsize $320\times 24$ SDP BRAM\\ \scriptsize + 4-bit BRAM Z-RAM};
 
-    \draw[bus] (sched.south) -- ++(0,-0.3) -| (c0.north);
-    \draw[bus] (sched.south) -- ++(0,-0.3) -| (c1.north);
-    \draw[bus] (sched.south) -- ++(0,-0.3) -| (c9.north);
+    \draw[bus] (sched.south) -- ++(0,-0.4) -| (c0.north);
+    \draw[bus] (sched.south) -- ++(0,-0.4) -| (c1.north);
+    \draw[bus] (sched.south) -- ++(0,-0.4) -| (c9.north);
 
     \draw[bus] (c0) -- node[right, font=\tiny] {$(X,Y,C,Z)$} (t0);
     \draw[bus] (c1) -- node[right, font=\tiny] {$(X,Y,C,Z)$} (t1);
     \draw[bus] (c9) -- node[right, font=\tiny] {$(X,Y,C,Z)$} (t9);
 
     % Scanline Multiplexer
-    \node[box, fill=cyan!15, draw=cyan!70, below=0.8cm of tdots, minimum width=11cm, minimum height=0.9cm] (mux) {
+    \node[box, fill=cyan!15, draw=cyan!70, minimum width=12.6cm, minimum height=0.95cm] (mux) at (-0.9, -13.6) {
         \textbf{Scanline Video Multiplexer}\\
-        \footnotesize Selects Tile $0 \dots 9$ based on current vertical scanline $Y_{\text{scan}} \in [0, 239]$
+        \footnotesize Selects Tile $0 \dots 9$ based on registered scanline $Y_{\text{scan}} \in [0, 239]$ (25 MHz Port B)
     };
     \draw[bus] (t0.south) -- (t0.south |- mux.north);
     \draw[bus] (t1.south) -- (t1.south |- mux.north);
     \draw[bus] (t9.south) -- (t9.south |- mux.north);
 
-    % Display Controller
-    \node[box, fill=blue!10, draw=blue!60, below=0.8cm of mux.west, anchor=north west, minimum width=4.5cm] (vga) {
+    % Display Controller & HDMI
+    \node[box, fill=blue!10, draw=blue!60, minimum width=5.4cm, minimum height=1.25cm] (vga) at (-4.9, -15.4) {
         \textbf{Display Controller (\texttt{vga\_struct})}\\
-        \footnotesize VGA Timing: $640\times 480$ @ 60 Hz\\
-        \footnotesize 2$\times$ Nearest-Neighbor Upscaler
+        \scriptsize VGA Timing: $640\times 480$ @ 60 Hz\\
+        \scriptsize 2$\times$ Nearest-Neighbor Upscaler
     };
     \draw[bus] (mux.south -| vga.north) -- (vga.north);
 
-    % TMDS & Serializer
-    \node[box, fill=indigo!10, draw=indigo!60, right=0.8cm of vga, minimum width=3.8cm] (tmds) {
+    \node[box, fill=indigo!10, draw=indigo!60, minimum width=4.6cm, minimum height=1.25cm] (tmds) at (1.7, -15.4) {
         \textbf{HDMI TMDS TX}\\
-        \footnotesize TMDS 8b/10b Encoders\\
-        \footnotesize\texttt{OSERDESE2} 5:1 DDR (125 MHz)
+        \scriptsize TMDS 8b/10b Encoders\\
+        \scriptsize\texttt{OSERDESE2} 5:1 DDR (125 MHz)
     };
-    \draw[bus] (vga) -- node[above, font=\scriptsize] {RGB888} (tmds);
+    \draw[bus] (vga.east) -- node[above, font=\scriptsize] {RGB888} (tmds.west);
 
-    \node[box, fill=slate!20, draw=black, right=0.8cm of tmds, minimum width=2.4cm] (hdmi_port) {
+    \node[box, fill=slate!20, draw=black, minimum width=3.1cm, minimum height=1.25cm] (hdmi_port) at (7.3, -15.4) {
         \textbf{HDMI Port}\\
-        \footnotesize Direct TMDS\\
-        \footnotesize Differential Pairs
+        \scriptsize Direct TMDS\_33\\
+        \scriptsize Diff. Pairs
     };
-    \draw[bus] (tmds) -- node[above, font=\tiny] {\texttt{CLK}, \texttt{D[2:0]}} (hdmi_port);
-
+    \draw[bus] (tmds.east) -- node[above, font=\tiny] {\texttt{CLK}, \texttt{D[2:0]}} (hdmi_port.west);
 \end{scope}
-\node[subframe, fit=(pl_box), label={[anchor=north west, font=\bfseries\color{teal!80!black}]above left:PL (FPGA Programmable Logic Domain)}] {};
+\node[subframe, fit=(pl_box), label={[anchor=south, xshift=1.0cm, font=\footnotesize\bfseries\color{teal!80!black}]north:PL (FPGA Programmable Logic Domain)}] (pl_frame) {};
 
-% ==================== INTERRUPT CONNECTIONS ====================
-\draw[intsig] (analyzer.north) to[out=90, in=0] node[pos=0.6, right, font=\scriptsize] {IRQ 61: 1 Hz Tick (FPS)} (gic.east);
-\draw[intsig] (vga.west) to[out=180, in=-90] ++(-0.6, 3.5) to[out=90, in=180] node[pos=0.85, above, font=\scriptsize] {IRQ 62: 60 Hz VSYNC} (gic.south);
+% ==================== CROSS-BOUNDARY CONNECTIONS ====================
+\draw[bus] (axi_stream.south) -- ++(0,-0.45) -| (axi_wrap.north);
+\draw[sig] (analyzer.130) -- ++(0,1.5) -| node[pos=0.20, above, font=\tiny] {\texttt{fps[9:0]}} (axi_gpio.south);
+\draw[intsig] (analyzer.east) -- ++(0.95,0) |- node[pos=0.36, left, font=\scriptsize] {IRQ 61: 1 Hz FPS} (gic.15);
+\draw[intsig] (vga.south) -- ++(0,-0.6) -| node[pos=0.72, right, font=\scriptsize] {IRQ 62: 60 Hz VSYNC} ++(15.7, 14.1) -- (gic.345);
 
 \end{tikzpicture}

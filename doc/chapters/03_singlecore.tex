@@ -1,0 +1,65 @@
+\chapter{Single-Core Microarchitecture}
+\label{chap:singlecore}
+
+\section{Top-Level Single-Core Organization}
+
+The single-core variant (\texttt{spGPUs}) implements the baseline architecture of the spGPU family in \texttt{sp-gpu.vhd}. It integrates four main hardware blocks operating across three clock domains ($100\,\text{MHz}$ compute, $25\,\text{MHz}$ pixel readout, and $125\,\text{MHz}$ TMDS serial output):
+\begin{enumerate}
+    \item \textbf{Compute Core (\texttt{spCORE})}: fetches 64-bit \texttt{spISA} words directly from the AXI4-Stream bridge, controls the hardware rasterization accelerators, clips candidate pixels to the $320 \times 240$ viewport, and manages the blocking swap handshake.
+    \item \textbf{Full-Screen Framebuffer (\texttt{frame\_buffer})}: stores two $320 \times 240$ RGB555 color buffers (ping-pong double buffering) together with a $320 \times 240 \times 4$-bit BRAM Z-buffer, accepting writes at $100\,\text{MHz}$ and serving display reads at $25\,\text{MHz}$ (detailed in Chapter~\ref{chap:framebuffer_tiles}).
+    \item \textbf{VGA/HDMI Output (\texttt{vga\_struct})}: generates $640 \times 480$ @ $60\,\text{Hz}$ timing, upscales the $320 \times 240$ framebuffer $2\times$ via coordinate bit-shifting, and drives TMDS 8b/10b differential HDMI lanes.
+    \item \textbf{Performance Analyzer (\texttt{spANALYZER})}: counts completed buffer swaps over exact $1.000\,\text{s}$ intervals and raises a $1\,\text{Hz}$ hardware interrupt for live FPS reporting.
+\end{enumerate}
+
+Crucially, the single-core \texttt{spgpu} entity exposes the exact same top-level port list as the 10-core multicore variant (\texttt{instr\_valid}, \texttt{instr\_word}, \texttt{instr\_req}, \texttt{core\_halt}, \texttt{vsync\_en}, \texttt{vsync\_led}, \texttt{int\_pin}, \texttt{vsync\_pin}, \texttt{fps[9:0]}, and TMDS pins). Because no dynamic scheduler or per-tile FIFOs sit between the AXI4-Stream bridge and \texttt{spCORE}, instructions stream directly into the core while preserving $100\%$ software and Vivado block-design compatibility. Figure~\ref{fig:singlecore_overview} illustrates the single-core dataflow.
+
+\begin{figure}[htbp]
+    \centering
+    \resizebox{\textwidth}{!}{\input{figures/fig_singlecore_overview.tex}}
+    \caption{Single-core \texttt{spGPU} top-level microarchitecture and dataflow.}
+    \label{fig:singlecore_overview}
+\end{figure}
+
+\section{Core Control Flow and Accelerator Management}
+
+Internally, \texttt{spCORE} (\texttt{sp-core.vhd}) follows a sequential fetch--decode--execute model split cleanly between an instruction-control front-end and an execution back-end housing the rasterizers:
+\begin{itemize}
+    \item \textbf{Fetch and Decode}: When idle, the core asserts \texttt{instr\_req} to pull the next 64-bit word from the AXI4-Stream interface. Upon \texttt{instr\_valid = '1'}, it deasserts \texttt{instr\_req}, extracts the opcode, 4-bit depth $Z$, and 9-bit coordinates ($X_1..Y_3$), and updates the shared operand registers. \texttt{NOP} and \texttt{SETCOLOR} complete immediately in a single cycle without stalling execution (with \texttt{SETCOLOR} updating the persistent 15-bit RGB555 register). An optional \texttt{core\_halt} input pauses instruction fetching cleanly between primitives.
+    \item \textbf{One-Hot Accelerator Control}: All hardware rasterizers share the core's latched coordinate and color buses, and at most one unit is active at any time. The control unit drives a 6-bit one-hot start pulse vector (\texttt{acc\_enable\_vec}) to launch the selected primitive engine, alongside a latched one-hot busy vector (\texttt{acc\_busy\_vec}) that steers the active accelerator's pixel stream (\texttt{pixel\_x}, \texttt{pixel\_y}, \texttt{pixel\_color}) to the core output multiplexer.
+    \item \textbf{Completion Signaling}: While an accelerator runs, the core remains in its drawing state with \texttt{instr\_req = '0'}. Each accelerator asserts its \texttt{finish} output for one cycle upon completion; these signals are OR-combined into \texttt{finish\_exec}, releasing the core to request the next instruction.
+    \item \textbf{Single-Cycle \texttt{DRAWPIXEL} Path}: Single-pixel draws do not require a multi-cycle state machine. Slot~0 registers $(X_1, Y_1, \text{color})$ directly on the cycle \texttt{acc\_enable\_vec(0)} is asserted, pulsing both \texttt{pixel\_valid} and \texttt{finish} in one clock cycle.
+    \item \textbf{Blocking Buffer Swap Handshake}: When \texttt{SWAP\_BUFFERS} is decoded, the core asserts \texttt{fb\_swap} and holds it high until the framebuffer finishes synchronizing to VSYNC (if enabled), swapping the front/back buffer pointers, and clearing the new back buffer and Z-buffer. Only when the framebuffer asserts \texttt{swapped = '1'} does the core pulse completion and resume fetching, automatically propagating hardware backpressure upstream to the AXI DMA engine.
+\end{itemize}
+
+\section{Output Clipping Unit}
+
+Before pixels leave \texttt{spCORE} toward the framebuffer, they pass through a dedicated \textbf{1-cycle registered clipping stage}. On every rising edge of the $100\,\text{MHz}$ clock, the clipping unit inspects the unsigned coordinates selected from the active accelerator multiplexer and propagates \texttt{pixel\_x\_o}, \texttt{pixel\_y\_o}, \texttt{pixel\_color\_o}, and the current instruction's 4-bit depth \texttt{pixel\_z\_o}, asserting \texttt{pixel\_valid\_o} only when:
+\begin{equation}
+    \texttt{pixel\_valid\_int} = 1 \textit{ and }  X < 320 \textit{ and }  Y < 240.
+    \label{eq:sc_clip}
+\end{equation}
+
+This stage serves two essential purposes:
+\begin{enumerate}
+    \item \textbf{Boundary Safety}: Primitives such as circles centered near a screen border can generate out-of-range coordinates (or 9-bit unsigned underflows wrapping to values $\ge 320$ or $\ge 240$). Clipping suppresses those writes cleanly before address calculation, preventing memory corruption or wrap-around artifacts.
+    \item \textbf{Timing Closure}: Registering the multiplexed accelerator output breaks the combinational path between rasterizer arithmetic and the framebuffer's linear address / BRAM write logic, enabling reliable $100\,\text{MHz}$ timing closure.
+\end{enumerate}
+
+\section{Hardware FPS Counter and VSYNC Synchronization}
+
+\subsection{Performance Analyzer (\texttt{spANALYZER})}
+
+To measure real rendering throughput in hardware without software timer overhead, \texttt{spANALYZER} (\texttt{sp-analyzer.vhd}) monitors the framebuffer \texttt{swapped} pulse directly in the $100\,\text{MHz}$ domain:
+\begin{itemize}
+    \item \textbf{1-Second Timebase}: A 27-bit cycle counter (\texttt{CLK\_CNT = 27}) counts from $0$ to \texttt{TC\_VALUE = 99,999,999} ($10^8$ clock cycles), defining an exact $1.000\,\text{s}$ measurement window.
+    \item \textbf{Saturating Swap Counter}: A 10-bit frame counter (\texttt{SWAP\_CNT = 10}) increments on every \texttt{swapped = '1'} pulse and saturates at $2^{10}-1 = 1023\,\text{FPS}$, preventing integer wraparound during uncapped benchmarks. If a swap coincides with the terminal count cycle, the counter resets to $1$ rather than $0$ so no frame is dropped across window boundaries.
+    \item \textbf{Latched Output and Interrupt}: On every terminal count, \texttt{spANALYZER} latches the frame count onto the 10-bit \texttt{fps} output bus (connected to an AXI GPIO peripheral readable by the ARM host) and emits a 1-cycle rising-edge interrupt pulse on \texttt{int\_pin} (routed to Zynq GIC IRQ~61).
+\end{itemize}
+
+\subsection{Hardware VSYNC Toggle and 60~Hz Interrupt}
+
+The top-level \texttt{sp-gpu.vhd} module contains two dual-flip-flop Clock Domain Crossing (CDC) synchronizers tagged with the Xilinx \texttt{ASYNC\_REG = "TRUE"} attribute:
+\begin{itemize}
+    \item \textbf{Hardware VSYNC Switch (\texttt{SW0} / \texttt{LD0})}: The external board switch input \texttt{vsync\_en} (\texttt{SW0}) is synchronized into the $100\,\text{MHz}$ domain as \texttt{vsync\_en\_sync}, which feeds the framebuffer's swap-wait gate (\texttt{'1'} locks swaps to $60\,\text{Hz}$ VSYNC for tear-free video; \texttt{'0'} bypasses VSYNC wait for uncapped benchmarking) and drives the status indicator \texttt{vsync\_led} (\texttt{LD0}).
+    \item \textbf{60\,Hz VSYNC Interrupt (\texttt{vsync\_pin})}: The active-low \texttt{v\_sync} signal from the $25\,\text{MHz}$ display timing generator is synchronized into the $100\,\text{MHz}$ domain and passed through a falling-edge detector (\texttt{vsync\_sync\_d = '1' and vsync\_sync = '0'}), producing a clean single-cycle pulse on \texttt{vsync\_pin} (Zynq GIC IRQ~62) at the start of every vertical blanking interval.
+\end{itemize}

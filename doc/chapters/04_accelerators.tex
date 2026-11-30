@@ -1,0 +1,105 @@
+\chapter{Hardware Accelerators}
+\label{chap:accelerators}
+
+\section{Core Integration and Design Principles}
+
+Each \texttt{spCORE} integrates four dedicated hardware rasterization engines alongside the single-cycle \texttt{DRAWPIXEL} register path (Slot~0). All accelerators are written in pure integer VHDL with \textbf{zero DSP48E1 slices} and are bit-identical between the single-core and 10-core multicore designs.
+
+Every accelerator adheres to a uniform control and streaming interface:
+\begin{itemize}
+    \item \textbf{Inputs}: \texttt{clk}, \texttt{rst}, a 1-cycle \texttt{start} pulse from the core's one-hot enable vector, 9-bit unsigned primitive parameters ($X_1..Y_3$ or $X_c, Y_c, R$), and the shared 15-bit RGB555 \texttt{color} bus.
+    \item \textbf{Outputs}: 9-bit \texttt{pixel\_x} and \texttt{pixel\_y}, 15-bit \texttt{pixel\_color}, \texttt{pixel\_valid} strobing each emitted fragment, and a 1-cycle \texttt{finish} pulse when rasterization completes.
+\end{itemize}
+Depth $Z$ is constant across a single primitive; therefore, accelerators do not carry Z-coordinate datapaths. Instead, \texttt{spCORE} attaches the latched 4-bit $Z$ value to every valid pixel inside the output clipping stage. 
+
+
+\section{Line Accelerator (\texttt{line\_acc.vhd})}
+
+Slot~1 implements the generalized integer Bresenham line algorithm across all eight octants using a compact three-state FSM (\texttt{IDLE}, \texttt{DRAW}, \texttt{DONE}).
+
+On \texttt{start = '1'}, the unit initializes working 10-bit signed coordinates $(x, y) \gets (X_1, Y_1)$ and computes integer deltas, step signs, and initial decision error:
+\begin{equation}
+    \Delta X = |X_2 - X_1|, \qquad \Delta Y = |Y_2 - Y_1|, \qquad \text{err} = \Delta X - \Delta Y,
+\end{equation}
+\begin{equation}
+    S_x = \begin{cases} +1 & X_1 < X_2 \\ -1 & \text{otherwise} \end{cases}, \qquad
+    S_y = \begin{cases} +1 & Y_1 < Y_2 \\ -1 & \text{otherwise} \end{cases}.
+\end{equation}
+In \texttt{DRAW}, the accelerator emits one valid pixel $(x, y)$ per clock cycle. Until $(x, y) = (X_2, Y_2)$, it evaluates $e_2 = 2 \cdot \text{err}$ (synthesized as a 1-bit left shift) and updates the coordinates in a single clock cycle:
+\begin{align}
+    \text{if } e_2 > -\Delta Y &: \quad \text{err} \gets \text{err} - \Delta Y, \quad x \gets x + S_x, \\
+    \text{if } e_2 < \Delta X  &: \quad \text{err} \gets \text{err} + \Delta X, \quad y \gets y + S_y.
+\end{align}
+Once the endpoint is reached, the FSM transitions to \texttt{DONE} for one cycle to assert \texttt{finish = '1'}. Sustained rasterization throughput is exactly \textbf{1 pixel per clock cycle}.
+
+\section{Empty Circle Accelerator (\texttt{circle\_acc.vhd})}
+
+Slot~4 rasterizes hollow circles using the integer Midpoint (Bresenham) circle algorithm with 8-way octant symmetry. On \texttt{start = '1'}, the FSM initializes the first-octant offset and decision variable:
+\begin{equation}
+    x = 0, \qquad y = R, \qquad d = 3 - 2R.
+\end{equation}
+
+While $x \le y$, states \texttt{DRAW1} through \texttt{DRAW8} sequentially emit the eight symmetric perimeter points over eight consecutive cycles:
+\begin{equation}
+    (X_c \pm x,\; Y_c \pm y) \qquad \text{and} \qquad (X_c \pm y,\; Y_c \pm x).
+\end{equation}
+In \texttt{DRAW8}, the decision sign selects the update branch:
+\begin{itemize}
+    \item If $d > 0$: $y$ is decremented ($y \gets y - 1$) and state \texttt{COMPUTE1} updates $d \gets d + 4(x - y) + 10$ and $x \gets x + 1$ (equivalent to $d + 4(x - y_{\text{prev}}) + 14$).
+    \item If $d \le 0$: state \texttt{COMPUTE2} updates $d \gets d + 4x + 6$ and $x \gets x + 1$.
+\end{itemize}
+All multiplications by $2$ and $4$ synthesize to wire shifts. Each octant step emits 8 pixels in 9 clock cycles ($\approx 0.89$ pixels/cycle), terminating in \texttt{DRAW1} once $x > y$. Any perimeter pixel extending past screen edges wraps in 9-bit unsigned arithmetic and is discarded by the core clipping stage.
+
+\section{Filled Circle Accelerator (\texttt{filled\_circle\_acc.vhd})}
+
+Slot~5 fills solid discs by coupling the same Midpoint circle boundary recurrence ($x = 0$, $y = R$, $d = 3 - 2R$) with horizontal scanline span filling inside a seven-state FSM (\texttt{IDLE}, \texttt{SETCHECK}, \texttt{DRAW1}--\texttt{DRAW4}, \texttt{COMPUTE}).
+
+In \texttt{SETCHECK}, if $y < x$ the accelerator asserts \texttt{finish = '1'} and returns to \texttt{IDLE}. Otherwise, it initializes two horizontal span iterators $i$ and $j$ with explicit \textbf{unsigned underflow clamping} to prevent 9-bit wrap-around when a circle extends past the left border ($X = 0$):
+\begin{equation}
+    i_0 = \begin{cases} X_c - x & X_c \ge x \\ 0 & X_c < x \end{cases}, \qquad
+    j_0 = \begin{cases} X_c - y & X_c \ge y \\ 0 & X_c < y \end{cases}.
+\end{equation}
+The FSM then fills two pairs of symmetric horizontal rows at 1 pixel per clock cycle:
+\begin{itemize}
+    \item \texttt{DRAW1}/\texttt{DRAW2}: sweeps $i \in [i_0,\; X_c + x]$, alternating pixels on rows $Y_c + y$ and $Y_c - y$.
+    \item \texttt{DRAW3}/\texttt{DRAW4}: sweeps $j \in [j_0,\; X_c + y]$, alternating pixels on rows $Y_c + x$ and $Y_c - x$.
+\end{itemize}
+Finally, \texttt{COMPUTE} advances the Midpoint variables in one cycle ($d \gets d + 4(x - y) + 14$, $x \gets x + 1$, $y \gets y - 1$ when $d > 0$; else $d \gets d + 4x + 6$, $x \gets x + 1$) and returns to \texttt{SETCHECK}. Because all four scanlines emit one pixel per clock cycle with only two control cycles per octant step, an unclipped disc of radius $R$ executes in approximately $3.57 R^2$ clock cycles.
+
+\section{Filled Triangle Accelerator (\texttt{edge\_fill\_top\_v2.vhd})}
+
+Slot~3 implements exact 2D half-space (edge-function) triangle rasterization across three modules: \texttt{minmax.vhd}, \texttt{edge\_fill\_v2.vhd}, and the top-level controller \texttt{edge\_fill\_top\_v2.vhd}.
+
+\subsection{Edge Equations and Bounding Box}
+
+For an ordered edge $A \to B$ and a candidate pixel $P = (P_x, P_y)$, the signed 2D edge function is defined as the cross product:
+\begin{equation}
+    E(A, B, P) = (P_x - A_x)(B_y - A_y) - (P_y - A_y)(B_x - A_x).
+    \label{eq:edge_fn}
+\end{equation}
+Given triangle vertices $V_1, V_2, V_3$, \texttt{minmax.vhd} computes the axis-aligned bounding box $[X_{\min}, X_{\max}] \times [Y_{\min}, Y_{\max}]$ combinationally. Four identical \texttt{edge\_fill\_v2} datapaths evaluate Equation~\eqref{eq:edge_fn} in 20-bit signed integer arithmetic (using LUT-based $10 \times 10$ multipliers, $0$ DSPs): one unit computes the twice-signed triangle area $A = E(V_1, V_2, V_3)$, while three parallel units evaluate the per-pixel edge weights:
+\begin{equation}
+    W_0 = E(V_2, V_3, P), \qquad W_1 = E(V_3, V_1, P), \qquad W_2 = E(V_1, V_2, P).
+\end{equation}
+Each \texttt{edge\_fill\_v2} instance executes in 4 cycles (\texttt{CALC1} subtractions, \texttt{CALC2} products, \texttt{CALC3} final difference, \texttt{FINISH} asserting \texttt{done}) and retains its registered output in \texttt{IDLE} so the sign bit is never cleared before evaluation.
+
+\subsection{Top-Level FSM, Winding Invariance, and Throughput}
+
+The top-level controller \texttt{edge\_fill\_top\_v2} operates through a 5-state synchronous FSM (\texttt{S\_IDLE} $\to$ \texttt{S\_INIT} $\to$ \texttt{S\_WAIT\_AREA} $\to$ \texttt{S\_WAIT\_EDGE} $\to$ \texttt{S\_EVAL\_STEP}):
+\begin{enumerate}
+    \item \textbf{\texttt{S\_IDLE} $\to$ \texttt{S\_INIT}}: enables \texttt{minmax}, registers $X_{\min}, X_{\max}, Y_{\max}$, initializes $(x, y) \gets (X_{\min}, Y_{\min})$, and launches the signed area computation (\texttt{start\_area}).
+    \item \textbf{\texttt{S\_WAIT\_AREA}}: upon \texttt{done\_area = '1'}, latches the orientation flags \texttt{area\_pos} ($A > 0$) or \texttt{area\_neg} ($A < 0$) and starts the three parallel edge units (\texttt{start\_edge}). If $A = 0$ (degenerate/collinear triangle), the FSM immediately asserts \texttt{finish = '1'} and exits to \texttt{S\_IDLE} in \textbf{7 clock cycles} total.
+    \item \textbf{\texttt{S\_WAIT\_EDGE}}: waits until all three edge units assert \texttt{done\_w0}, \texttt{done\_w1}, and \texttt{done\_w2}.
+    \item \textbf{\texttt{S\_EVAL\_STEP}}: tests interior inclusion with full winding invariance:
+    \begin{equation}
+        \text{inside}(P) =
+        \begin{cases}
+            (W_0 \ge 0) \land (W_1 \ge 0) \land (W_2 \ge 0) & \text{if } \texttt{area\_pos} = 1, \\
+            (W_0 \le 0) \land (W_1 \le 0) \land (W_2 \le 0) & \text{if } \texttt{area\_neg} = 1.
+        \end{cases}
+    \end{equation}
+    Consequently, both clockwise (CW) and counter-clockwise (CCW) triangles rasterize identically. \texttt{pixel\_valid} is asserted strictly for interior pixels, eliminating spurious writes. In the same clock cycle, $(x, y)$ steps to the next bounding-box coordinate and pulses a clean 1-cycle \texttt{start\_edge} (or asserts \texttt{finish = '1'} at $(X_{\max}, Y_{\max})$).
+\end{enumerate}
+
+Verified in Vivado \texttt{xsim}, the \texttt{S\_WAIT\_EDGE} $\leftrightarrow$ \texttt{S\_EVAL\_STEP} loop sustains exactly \textbf{6 clock cycles per bounding-box pixel}.
+

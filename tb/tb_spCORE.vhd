@@ -13,23 +13,30 @@ architecture tb of tb_spcore is
     --------------------------------------------------------------------
     component spCORE is
         generic (
-            INSTR_LENGTH : integer   := 64;
-            N_opcode     : integer   := 4;
-            N_color      : integer   := 24;
-            N_pixel      : integer   := 8;
-            N_Accelerators : integer := 6
+            INSTR_LENGTH   : integer := 64;
+            N_opcode       : integer := 8;
+            N_color        : integer := 15;
+            N_pixel        : integer := 9;
+            N_z            : integer := 4;
+            N_Accelerators : integer := 6;
+            TILE_X         : integer := 320;
+            TILE_Y         : integer := 24
         );
         port(
-            clk, rst          : in  std_logic;
-            instr_valid       : in  std_logic;
-            instr_word        : in  std_logic_vector(INSTR_LENGTH-1 downto 0);
-            core_halt         : in  std_logic;
-            instr_req         : out std_logic;
-            pixel_valid_o     : out std_logic;
-            FINISH_DEBUG            : out std_logic;
-            pixel_x_o         : out std_logic_vector(N_pixel-1 downto 0);
-            pixel_y_o         : out std_logic_vector(N_pixel-1 downto 0);
-            pixel_color_o     : out std_logic_vector(N_color-1 downto 0)
+            clk, rst       : in  std_logic;
+            instr_valid    : in  std_logic;
+            instr_word     : in  std_logic_vector(INSTR_LENGTH-1 downto 0);
+            core_halt      : in  std_logic;
+            swapped        : in  std_logic;
+            tile_index     : in  std_logic_vector(3 downto 0);
+            instr_req      : out std_logic;
+            fb_swap        : out std_logic;
+            pixel_valid_o  : out std_logic;
+            pixel_x_o      : out std_logic_vector(N_pixel-1 downto 0);
+            pixel_y_o      : out std_logic_vector(N_pixel-1 downto 0);
+            pixel_color_o  : out std_logic_vector(N_color-1 downto 0);
+            bg_color_o     : out std_logic_vector(N_color-1 downto 0);
+            pixel_z_o      : out std_logic_vector(N_z-1 downto 0)
         );
     end component;
 
@@ -41,14 +48,18 @@ architecture tb of tb_spcore is
     signal instr_valid   : std_logic := '0';
     signal instr_word    : std_logic_vector(63 downto 0) := (others => '0');
     signal core_halt     : std_logic := '0';
+    signal swapped       : std_logic := '0';
+    signal tile_index    : std_logic_vector(3 downto 0) := (others => '0');
     signal instr_req     : std_logic;
+    signal fb_swap       : std_logic;
     signal pixel_valid_o : std_logic;
-    signal pixel_x_o     : std_logic_vector(7 downto 0);
-    signal pixel_y_o     : std_logic_vector(7 downto 0);
-    signal pixel_color_o : std_logic_vector(23 downto 0);
-    signal start_write : std_logic;
-    signal finish_debug : std_logic;
-    constant CLK_PERIOD : time := 10 ns;
+    signal pixel_x_o     : std_logic_vector(8 downto 0);
+    signal pixel_y_o     : std_logic_vector(8 downto 0);
+    signal pixel_color_o : std_logic_vector(14 downto 0);
+    signal bg_color_o    : std_logic_vector(14 downto 0);
+    signal pixel_z_o     : std_logic_vector(3 downto 0);
+    signal finish_debug  : std_logic := '0';
+    constant CLK_PERIOD  : time := 10 ns;
 
     --------------------------------------------------------------------
     -- Funzione: string (es: "0101...") → std_logic_vector
@@ -100,12 +111,16 @@ begin
             instr_valid   => instr_valid,
             instr_word    => instr_word,
             core_halt     => core_halt,
+            swapped       => swapped,
+            tile_index    => tile_index,
             instr_req     => instr_req,
+            fb_swap       => fb_swap,
             pixel_valid_o => pixel_valid_o,
             pixel_x_o     => pixel_x_o,
             pixel_y_o     => pixel_y_o,
-            FINISH_DEBUG  => finish_debug,
-            pixel_color_o => pixel_color_o
+            pixel_color_o => pixel_color_o,
+            bg_color_o    => bg_color_o,
+            pixel_z_o     => pixel_z_o
         );
 
     --------------------------------------------------------------------

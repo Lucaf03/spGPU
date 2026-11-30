@@ -5,12 +5,16 @@
 \usepackage[T1]{fontenc}
 \usepackage[a4paper, margin=2.5cm, top=3cm, bottom=3cm]{geometry}
 \usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{xurl}
+\emergencystretch=1.5em
 
 % Mathematics
 \usepackage{amsmath, amssymb, amsfonts}
 
-% Colors
+% Colors & Callout Boxes
 \usepackage{xcolor}
+\usepackage{tcolorbox}
 \definecolor{primary}{RGB}{14, 116, 144}      % Cyan/Teal
 \definecolor{secondary}{RGB}{30, 41, 59}     % Slate Dark
 \definecolor{accent}{RGB}{225, 29, 72}       % Rose
@@ -26,12 +30,12 @@
 % TikZ & Schematics
 \usepackage{tikz}
 \usetikzlibrary{
-    shapes.geometric, 
-    arrows.meta, 
-    positioning, 
-    calc, 
-    fit, 
-    backgrounds, 
+    shapes.geometric,
+    arrows.meta,
+    positioning,
+    calc,
+    fit,
+    backgrounds,
     decorations.pathreplacing
 }
 
@@ -83,28 +87,52 @@
     frame=single,
     rulecolor=\color{black!20}
 }
+\lstdefinestyle{tclstyle}{
+    language=Tcl,
+    backgroundcolor=\color{codebg},
+    commentstyle=\color{codegray}\itshape,
+    keywordstyle=\color{indigo}\bfseries,
+    morekeywords={create_project,set_property,update_ip_catalog,update_module_reference,config_ip_cache,reset_target,reset_run,add_files,update_compile_order,create_bd_design,create_bd_cell,apply_bd_automation,create_bd_port,connect_bd_intf_net,connect_bd_net,get_bd_pins,get_bd_intf_pins,get_ports,get_filesets,get_files,get_ips,assign_bd_address,regenerate_bd_layout,validate_bd_design,save_bd_design,make_wrapper,generate_target,launch_runs,wait_on_run,write_hw_platform,open_project,open_run,set_false_path,get_board_parts},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=7pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=4,
+    frame=single,
+    rulecolor=\color{black!20}
+}
 \lstset{style=vhdlstyle}
 
 % Headers & Footers
 \usepackage{fancyhdr}
+\setlength{\headheight}{14pt}
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[L]{\small\color{secondary}\textbf{spGPU}: 2D/2.5D Multicore FPGA GPU}
-\fancyhead[R]{\small\color{secondary}\nouppercase{\leftmark}}
+\fancyhead[L]{\footnotesize\color{secondary}\textbf{spGPU}: Documentation}
+\fancyhead[R]{\footnotesize\color{secondary}\nouppercase{\leftmark}}
 \fancyfoot[C]{\thepage}
 \renewcommand{\headrulewidth}{0.5pt}
 \renewcommand{\footrulewidth}{0pt}
 
 % Hyperref
 \usepackage{hyperref}
+\urlstyle{tt}
 \hypersetup{
     colorlinks=true,
     linkcolor=primary,
     citecolor=emerald,
     urlcolor=accent,
     pdfauthor={Luca Filogna and Valerio Cilento},
-    pdftitle={spGPU: Complete Architecture and System Documentation},
-    pdfsubject={Hardware/Software Co-Design of a 2D/2.5D Multicore GPU on FPGA}
+    pdftitle={spGPU: Technical Architecture and System Documentation},
+    pdfsubject={Single-Core and 10-Core Tiled 2D/2.5D FPGA GPU on Zynq-7000}
 }
 
 % Title formatting
@@ -119,9 +147,9 @@
 % ==================== DOCUMENT METADATA ====================
 \title{
     \vspace{-2.0cm}
-    \Huge\textbf{\color{primary}spGPU: Architecture and System Specification}\\[0.4cm]
-    \LARGE\textbf{Design, Implementation, and Evaluation of a 2D/2.5D Multicore Tiled Graphics Processing Unit on FPGA SoC}\\[0.8cm]
-    \large Digital Signal Processing (DSP) Course Project\\
+    \Huge\textbf{\color{primary}spGPU: Documentation}\\[0.4cm]
+    \LARGE\textbf{Single-Core and 10-Core Tiled 2D FPGA Graphics Processing Unit on Zynq-7000}\\[0.8cm]
+    \large Digital System Programming(DSP) Course Project\\
     Sapienza University of Rome
 }
 
@@ -132,7 +160,7 @@
     \textit{Sapienza University of Rome, Italy}
 }
 
-\date{\textbf{Academic Year 2025--2026}\\[0.4cm] \small Revision 2.1 -- Full System Documentation}
+\date{\textbf{Academic Year 2025--2026}}
 
 % ==================== DOCUMENT BODY ====================
 \begin{document}
@@ -140,13 +168,11 @@
 \maketitle
 
 \begin{abstract}
-This report provides a comprehensive architectural and engineering specification of \textbf{spGPU}, a custom, high-performance 2D/2.5D multicore Graphics Processing Unit implemented on a Xilinx Zynq-7000 All-Programmable System-on-Chip (SoC) hosted on the Digilent PYNQ-Z1 development board. 
+This document describes the architecture, hardware implementation, software stack, and evaluation of \textbf{spGPU}, a custom 2D/2.5D FPGA Graphics Processing Unit targeting the Digilent PYNQ-Z1 board (Xilinx Zynq-7000 \texttt{xc7z020clg400-1}). The project implements two hardware variants sharing the same external SoC interface: a \textbf{Single-Core} baseline (\texttt{spGPUs}) backed by a unified full-screen framebuffer, and a \textbf{10-Core Tiled Multicore} architecture (\texttt{spGPU}) partitioning the screen into ten parallel horizontal tiles.
 
-spGPU adopts a spatially partitioned, tile-based architecture comprising ten independent compute cores (\texttt{spCORE}) executing in parallel at $100.0\,\text{MHz}$. Each core is tightly coupled to a dedicated on-chip True Dual-Port Block RAM tile ($320 \times 24$ pixels), providing a total rendering resolution of $320 \times 240$ with 15-bit RGB555 color depth. Dedicated integer hardware rasterization engines accelerate geometric primitives, including Bresenham lines, midpoint circles, solid disc scanlines, and edge-equation triangle fills.
+The ARM Cortex-A9 host streams fixed-width 64-bit \textbf{spISA} instructions from DDR3 memory to the GPU via a 64-bit AXI DMA and an AXI4-Stream bridge. Each compute core (\texttt{spCORE}) operates at $100.0\,\text{MHz}$ and integrates integer hardware rasterizers for Bresenham lines, midpoint empty and filled circles, and half-space edge-equation filled triangles, followed by a registered output clipping stage. Rendering targets a $320 \times 240$ RGB555 double-buffered Block RAM framebuffer coupled with a 4-bit synchronous BRAM Z-buffer. In the multicore variant, a pipelined dynamic scheduler computes primitive vertical bounding boxes and dispatches instructions only to overlapping tile FIFOs (depth 15) with lossless backpressure. A 25~MHz VGA controller upscales the front buffer $2\times$ to $640 \times 480$ @ $60\,\text{Hz}$ over TMDS/HDMI via 125~MHz \texttt{OSERDESE2} serializers. An onboard physical switch (\texttt{SW0}, status LED \texttt{LD0}) toggles hardware VSYNC locking in real time without software changes, while an on-chip \texttt{spANALYZER} module measures exact hardware frame rates over 1-second windows.
 
-An integrated 4-bit depth buffer (Z-buffer) is implemented in every tile memory, executing single-cycle depth comparisons to resolve occlusion and 2.5D layering autonomously. A dynamic instruction scheduler calculates primitive bounding boxes in combinational logic, streaming 64-bit spISA commands exclusively to the overlapping tile FIFOs to maximize compute efficiency. The video subsystem provides $2\times$ hardware nearest-neighbor upscaling, TMDS 8b/10b encoding, and 5:1 DDR serialization at $125.0\,\text{MHz}$ via \texttt{OSERDESE2} primitives, driving an HDMI display at $640 \times 480$ @ $60\,\text{Hz}$ with zero tearing through VSYNC-locked ping-pong double buffering. 
-
-A dual-interrupt synchronization architecture connects the GPU to an ARM Cortex-A9 host running a bare-metal Newtonian physics engine, demonstrating rock-solid 60 FPS performance verified through desktop visual co-simulation and hardware synthesis.
+Both architectures close timing cleanly at $100.0\,\text{MHz}$ in Vivado~2023.1. The 10-core \texttt{spGPU} uses $25{,}203$ Slice LUTs ($47.37\%$), $21{,}386$ Flip-Flops ($20.10\%$), and $86.5$ BRAM tiles ($61.79\%$). The single-core \texttt{spGPUs} uses $3{,}460$ Slice LUTs ($6.50\%$), $2{,}981$ Flip-Flops ($2.80\%$), and $88.5$ BRAM tiles ($63.21\%$).
 \end{abstract}
 
 \tableofcontents
@@ -155,18 +181,17 @@ A dual-interrupt synchronization architecture connects the GPU to an ARM Cortex-
 
 % ==================== CHAPTERS ====================
 \include{chapters/01_introduction}
-\include{chapters/02_soc_architecture}
-\include{chapters/03_isa}
-\include{chapters/04_multicore_tiling}
-\include{chapters/05_scheduler}
-\include{chapters/06_core_microarchitecture}
-\include{chapters/07_hardware_accelerators}
-\include{chapters/08_tile_memory_zbuffer}
-\include{chapters/09_hdmi_display}
-\include{chapters/10_analyzer_interrupts}
-\include{chapters/11_software_stack}
-\include{chapters/12_simulation_verification}
-\include{chapters/13_synthesis_results}
-\include{chapters/14_conclusion}
+\include{chapters/02_isa}
+\include{chapters/03_singlecore}
+\include{chapters/04_accelerators}
+\include{chapters/05_framebuffer_tiles}
+\include{chapters/06_multicore}
+\include{chapters/07_scheduler}
+\include{chapters/08_cpu_interface}
+\include{chapters/09_software}
+\include{chapters/10_results}
+%\include{chapters/12_sviluppi}
+\appendix
+\include{chapters/11_appendix_vivado}
 
 \end{document}

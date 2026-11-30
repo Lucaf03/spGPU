@@ -49,7 +49,7 @@ package spPKG is
     --==================================================================================
 
     --================================================= SP CUSTOM TYPES ================
-	type instr_isa   is (DRAWPIXEL, DRAWLINE, DRAWTRIANGLE, DRAWTRIANGLE_F, NOP, DRAWCIRCLE, DRAWCIRCLE_F, SETCOLOR, SWAP_BUFFERS);
+	type instr_isa   is (DRAWPIXEL, DRAWLINE, DRAWTRIANGLE, DRAWTRIANGLE_F, NOP, DRAWCIRCLE, DRAWCIRCLE_F, SETCOLOR, SWAP_BUFFERS, SETBACKGROUND);
 	type fsm_state 	 is (normal, drawing, halt);
 	type sch_state   is (request, schedule);
 	type y_tile_array_t is array (0 to N_cores - 1) of integer; 

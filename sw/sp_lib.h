@@ -20,6 +20,16 @@ typedef union
     uint64_t instr;
 } SetColor_t;
 
+typedef union
+{
+    struct __attribute__((packed)) {
+        uint64_t opcode  : 8;  // 8 bit (Bit 0-7) = 9 (SETBACKGROUND)
+        uint64_t color   : 15; // 15 bit (Bit 8-22) RGB555
+        uint64_t padding : 41; // 41 bit (Bit 23-63)
+    };
+    uint64_t instr;
+} SetBackground_t;
+
 
 typedef union
 {

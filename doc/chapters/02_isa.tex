@@ -1,0 +1,85 @@
+\chapter{The spISA Instruction Set Architecture}
+\label{chap:isa}
+
+\section{Instruction Format Overview}
+
+The \textbf{spISA} instruction set uses a fixed-width 64-bit encoding (\texttt{INSTR\_LENGTH = 64}) streamed directly from DDR3 memory to the GPU over a 64-bit AXI4-Stream bus. Using a fixed word size simplifies DMA transfers and permits single-cycle instruction decoding inside both the scheduler and compute cores.
+
+To fit up to three full 2D screen coordinates plus depth inside a single 64-bit word, spISA adopts a stateful color model: the \texttt{SETCOLOR} instruction updates an internal 15-bit RGB555 color register, and all subsequent drawing instructions inherit that color until another \texttt{SETCOLOR} command is issued. Screen coordinates are encoded as 9-bit unsigned integers ($[0, 511]$), which natively span the $320 \times 240$ logical canvas, while depth is encoded as a 4-bit unsigned integer ($Z \in [0, 15]$, where $0$ is nearest and $15$ is farthest).
+
+\section{Opcode Summary}
+
+Table~\ref{tab:spisa_opcodes} lists all nine opcodes defined in \texttt{sp-pkg.vhd}, \texttt{sp-pipe.vhd}, and \texttt{sp\_lib.h}. Undefined opcodes ($9\text{--}15$) decode cleanly as \texttt{NOP}.
+
+\begin{table}[htbp]
+\centering
+\caption{spISA Opcode Summary and Hardware Execution Mapping.}
+\label{tab:spisa_opcodes}
+\small
+\begin{tabularx}{\textwidth}{@{}c c l l X@{}}
+\toprule
+\textbf{Dec} & \textbf{Bin [3:0]} & \textbf{Mnemonic} & \textbf{HW Slot} & \textbf{Operation} \\
+\midrule
+0 & \texttt{0000} & \texttt{NOP} & None & No operation; returns immediately to fetch state. \\
+1 & \texttt{0001} & \texttt{DRAWPIXEL} & Slot 0 & Writes a single pixel $(X_1, Y_1)$ at depth $Z$. \\
+2 & \texttt{0010} & \texttt{DRAWLINE} & Slot 1 & Rasterizes segment $(X_1, Y_1) \to (X_2, Y_2)$ at depth $Z$. \\
+3 & \texttt{0011} & \texttt{DRAWTRIANGLE} & Slot 2 (unused) & Reserved wireframe triangle opcode; emulated in software via $3\times$\texttt{DRAWLINE}. \\
+4 & \texttt{0100} & \texttt{DRAWTRIANGLE\_F} & Slot 3 & Rasterizes filled triangle $(X_1, Y_1), (X_2, Y_2), (X_3, Y_3)$ at depth $Z$. \\
+5 & \texttt{0101} & \texttt{DRAWCIRCLE} & Slot 4 & Rasterizes hollow circle centered at $(X_c, Y_c)$ with radius $R$ at depth $Z$. \\
+6 & \texttt{0110} & \texttt{DRAWCIRCLE\_F} & Slot 5 & Rasterizes filled disc centered at $(X_c, Y_c)$ with radius $R$ at depth $Z$. \\
+7 & \texttt{0111} & \texttt{SETCOLOR} & Core Reg & Loads 15-bit RGB555 color into the core color register (1 cycle). \\
+8 & \texttt{1000} & \texttt{SWAP\_BUFFERS} & Swap FSM & Blocks execution until framebuffer swap and auto-clear complete. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Bitfield Encodings}
+
+Figure~\ref{fig:spisa_bitfields} illustrates the exact bit layout of every instruction class, and Table~\ref{tab:spisa_fields} specifies the bit ranges verified against \texttt{sp\_lib.h} and \texttt{sp-pipe.vhd}.
+
+\begin{figure}[htbp]
+    \centering
+    \resizebox{\textwidth}{!}{\input{figures/fig_spisa_bitfields.tex}}
+    \caption{Fixed-width 64-bit \texttt{spISA} instruction bitfield layouts.}
+    \label{fig:spisa_bitfields}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Exact Bitfield Allocation Across \texttt{spISA} Instruction Classes.}
+\label{tab:spisa_fields}
+\small
+\begin{tabularx}{\textwidth}{@{}l l l X@{}}
+\toprule
+\textbf{Instruction Class} & \textbf{Bit Range} & \textbf{Width} & \textbf{Field Description} \\
+\midrule
+\multirow{9}{*}{\parbox{2.8cm}{Drawing Primitives\\(Opcodes 1--6)}}
+  & \texttt{[3:0]}   & 4 bits  & Primitive opcode (\texttt{1}--\texttt{6}). \\
+  & \texttt{[7:4]}   & 4 bits  & Unsigned depth $Z \in [0, 15]$ ($0$ = foreground, $15$ = background). \\
+  & \texttt{[16:8]}  & 9 bits  & $X_1$ (or circle center $X_c$). \\
+  & \texttt{[25:17]} & 9 bits  & $Y_1$ (or circle center $Y_c$). \\
+  & \texttt{[34:26]} & 9 bits  & $X_2$ (or circle radius $R$; $0$ for \texttt{DRAWPIXEL}). \\
+  & \texttt{[43:35]} & 9 bits  & $Y_2$ ($0$ for pixel and circle instructions). \\
+  & \texttt{[52:44]} & 9 bits  & $X_3$ (used by triangle instructions). \\
+  & \texttt{[61:53]} & 9 bits  & $Y_3$ (used by triangle instructions). \\
+  & \texttt{[63:62]} & 2 bits  & Zero padding. \\
+\midrule
+\multirow{3}{*}{\texttt{SETCOLOR} (7)}
+  & \texttt{[7:0]}   & 8 bits  & Opcode field set to \texttt{0x07} (hardware decodes \texttt{[3:0]="0111"}). \\
+  & \texttt{[22:8]}  & 15 bits & RGB555 color: Red \texttt{[22:18]}, Green \texttt{[17:13]}, Blue \texttt{[12:8]}. \\
+  & \texttt{[63:23]} & 41 bits & Zero padding. \\
+\midrule
+\multirow{2}{*}{\texttt{SWAP\_BUFFERS} (8)}
+  & \texttt{[3:0]}   & 4 bits  & Opcode field set to \texttt{0x8} (\texttt{"1000"}). \\
+  & \texttt{[63:4]}  & 60 bits & Zero padding. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Color Encoding and Expansion}
+
+\texttt{SETCOLOR} packs a 15-bit RGB555 value into bits \texttt{[22:8]}, mapped inside the core color register \texttt{color[14:0]} as Red \texttt{[14:10]}, Green \texttt{[9:5]}, and Blue \texttt{[4:0]}. At the video output stage (\texttt{vga\_struct.vhd}), each 5-bit channel $C[4:0]$ is expanded to 8-bit RGB888 by replicating its three most significant bits ($C[4:0] \,\|\, C[4:2]$), ensuring that full-scale white (\texttt{0x7FFF}) maps to pure \texttt{0xFFFFFF} and black (\texttt{0x0000}) maps to \texttt{0x000000}.
+
+\subsection{Wireframe Triangle Handling}
+
+Although opcode~\texttt{3} (\texttt{DRAWTRIANGLE}) is reserved in the ISA with the same three-vertex layout as \texttt{DRAWTRIANGLE\_F}, hardware accelerator slot~2 is intentionally left unpopulated to save slice LUTs. The software driver \texttt{DrawTriangle()} in \texttt{sp\_lib.c} transparently decomposes wireframe triangles into three consecutive \texttt{DRAWLINE} instructions, keeping the instruction stream and hardware complexity minimal.

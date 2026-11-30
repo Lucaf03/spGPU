@@ -1,0 +1,84 @@
+\chapter{Software Stack and GPU API}\label{chap:software}
+
+Host applications running on the ARM Cortex-A9 drive spGPU through a lightweight bare-metal C library (\texttt{sp\_lib.h} and \texttt{sp\_lib.c}) built on top of the Xilinx Vitis 2023.1 standalone Board Support Package (BSP). This chapter presents the software architecture, packed 64-bit instruction unions, driver API reference, and low-level DMA and compiler safeguards required for reliable operation.
+
+\section{Packed 64-Bit Instruction Unions (\texttt{sp\_lib.h})}
+
+To construct 64-bit \texttt{spISA} command words without manual bit-shifting errors, \texttt{sp\_lib.h} defines five packed bitfield unions: \texttt{SetColor\_t}, \texttt{DrawPixel\_t}, \texttt{DrawLine\_t}, \texttt{DrawCircle\_t}, and \path{DrawTriangle_t}, along with the coordinate helper \texttt{Point\_t}. Each union overlays a \texttt{\_\_attribute\_\_((packed))} bitfield structure onto a \texttt{uint64\_t instr} field, matching the exact hardware bit layout: a 4-bit opcode (bits \texttt{3:0}), a 4-bit Z-depth value (bits \texttt{7:4}), 9-bit screen coordinates, and zero-initialized upper padding bits (with \texttt{SetColor\_t} using an 8-bit opcode field followed by 15-bit RGB555 color in bits \texttt{22:8}). Listing~\ref{lst:sp_lib_unions} illustrates the union definitions in \texttt{sp\_lib.h}.
+
+\begin{lstlisting}[style=cstyle, language=C, caption={Representative packed 64-bit \texttt{spISA} bitfield unions in \texttt{sp\_lib.h}.}, label={lst:sp_lib_unions}]
+typedef union {
+    struct __attribute__((packed)) {
+        uint64_t opcode  : 8;  // Bits 0..7   = 7 (SETCOLOR)
+        uint64_t color   : 15; // Bits 8..22  = RGB555
+        uint64_t padding : 41; // Bits 23..63 = 0
+    };
+    uint64_t instr;
+} SetColor_t;
+
+typedef union {
+    struct __attribute__((packed)) {
+        uint64_t opcode  : 4;  // Bits 0..3   = 5 (hollow) or 6 (filled)
+        uint64_t z       : 4;  // Bits 4..7   = 4-bit Z depth (0..15)
+        uint64_t xc      : 9;  // Bits 8..16  = center X (0..319)
+        uint64_t yc      : 9;  // Bits 17..25 = center Y (0..239)
+        uint64_t r       : 9;  // Bits 26..34 = radius (0..319)
+        uint64_t padding : 29; // Bits 35..63 = 0
+    };
+    uint64_t instr;
+} DrawCircle_t;
+
+typedef union {
+    struct __attribute__((packed)) {
+        uint64_t opcode  : 4;  // Bits 0..3   = 4 (DRAWTRIANGLE_F)
+        uint64_t z       : 4;  // Bits 4..7   = 4-bit Z depth (0..15)
+        uint64_t x1      : 9;  // Bits 8..16
+        uint64_t y1      : 9;  // Bits 17..25
+        uint64_t x2      : 9;  // Bits 26..34
+        uint64_t y2      : 9;  // Bits 35..43
+        uint64_t x3      : 9;  // Bits 44..52
+        uint64_t y3      : 9;  // Bits 53..61
+        uint64_t padding : 2;  // Bits 62..63 = 0
+    };
+    uint64_t instr;
+} DrawTriangle_t;
+\end{lstlisting}
+
+\section{GPU Driver API Reference (\texttt{sp\_lib.c})}
+
+Table~\ref{tab:sp_lib_api} summarizes the public API implemented in \texttt{sp\_lib.c}. All geometric drawing functions clamp coordinates to $[0, 319]$ for $X$ and $[0, 239]$ for $Y$ (and radius to $[0, 319]$), mask fields to 9-bit coordinates and 4-bit Z depth, issue \texttt{SetColor(color)} first, and then transmit the encoded 64-bit primitive word via the internal helper \texttt{SendInstr64()}.
+
+\begin{table}[htbp]
+\centering
+\caption{Public bare-metal driver API implemented in \texttt{sp\_lib.c}.}
+\label{tab:sp_lib_api}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Function} & \textbf{Opcode(s)} & \textbf{Description} \\
+\midrule
+\texttt{InitDMA(void)} & --- & Soft-resets MM2S channel, clears residual status flags, and starts DMA (\texttt{RS=1}, \texttt{IOC\_IrqEn=1}). \\
+\texttt{StartDMATransfer(src, len)} & --- & Issues a blocking MM2S transfer of \texttt{len} bytes from DDR3 address \texttt{src} to \texttt{myaxistream\_0}. \\
+\texttt{SetColor(color)} & 7 & Sends a 15-bit RGB555 color (\texttt{color \& 0x7FFF}) to the GPU color register(s). \\
+\texttt{DrawPixel(x1, y1, col, z)} & 7, 1 & Clamps $(x_1, y_1)$, sets color, and plots a single pixel with depth $z \in [0, 15]$. \\
+\texttt{DrawLine(x1, y1, x2, y2, col, z)} & 7, 2 & Clamps endpoints, sets color, and dispatches a Bresenham line to \texttt{LINE\_ACC}. \\
+\texttt{DrawCircle(xc, yc, r, col, z)} & 7, 5 & Clamps center and radius, sets color, and draws a hollow midpoint circle (\texttt{CIRCLE\_ACC}). \\
+\texttt{DrawCircleF(xc, yc, r, col, z)} & 7, 6 & Clamps center and radius, sets color, and draws a solid disc (\texttt{F\_CIRCLE\_ACC}). \\
+\texttt{DrawTriangle(x1..y3, col, z)} & 7, 2 ($\times 3$) & Software wrapper emitting three \texttt{DrawLine} calls for a wireframe triangle. \\
+\texttt{DrawTriangleF(x1..y3, col, z)} & 7, 4 & Clamps vertices, filters degenerate triangles ($\text{area}_2 \le 2$), sets color, and invokes \texttt{EDGE\_FILL\_TOP\_V2}. \\
+\texttt{SwapBuffers(void)} & 8 & Emits \texttt{0x8ULL} to swap front/back buffers and trigger VRAM/Z-buffer clear. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two software-level design choices in \texttt{sp\_lib.c} keep the hardware lean and robust:
+\begin{itemize}
+    \item \textbf{Wireframe Triangles via \texttt{DrawLine}:} \texttt{DrawTriangle()} decomposes hollow triangles into three \texttt{DrawLine()} calls, reusing \texttt{LINE\_ACC} without dedicating an extra hardware accelerator slot.
+    \item \textbf{Degenerate Triangle Filtering:} Before issuing opcode~4, \texttt{DrawTriangleF()} computes twice the unsigned triangle area,
+    \[
+        \text{area}_2 = \bigl|(x_2 - x_1)(y_3 - y_1) - (y_2 - y_1)(x_3 - x_1)\bigr|,
+    \]
+    and returns early whenever $\text{area}_2 \le 2$. This protects the edge-equation rasterizer from collinear or zero-area triangles produced by clamped or animated vertices.
+\end{itemize}
+
+Because both the 10-core multicore bitstream and the single-core bitstream share the exact same PS7 configuration (\texttt{ps7\_init.c}), AXI address map (\texttt{0x4040\_0000} DMA, \texttt{0x4120\_0000} GPIO, \texttt{0x0000\_0000} DDR3), and GIC interrupt assignments (IRQ~61 and IRQ~62), every compiled bare-metal \texttt{.elf} application is \textbf{100\% binary-compatible} across both architectures without recompilation.
